@@ -7,8 +7,8 @@
 //! compared BIT FOR BIT with the plain row of the same position. Position 0 (the prefill's token) is compared by
 //! token only: its logits row is overwritten by the MTP first draft before `on_tok` sees it.
 //! One engine, gateway-default options (MTP, spec_depth auto = 7, gemv mma, fast prefill, draft vocab, draft table in
-//! the scratch dir, activity + read mask hooks on, verify_fused / verify_mixers / decode_fused off). SD_VERIFY_FUSED=1
-//! / SD_VERIFY_MIXERS=1 force those options at open (QwenEngine::open) for a second run.
+//! the scratch dir, activity + read mask hooks on, verify_fused / verify_mixers off, decode_fused on = the default).
+//! SD_VERIFY_FUSED=1 / SD_VERIFY_MIXERS=1 / SD_DECODE_FUSED=0 force those options at open (QwenEngine::open) for a second run.
 //! Run (under sd-watchdog): mtp_exact_27b-<hash> --ignored --nocapture --test-threads 1
 //! SD_EXACT_BENCH=1: speed run instead (plain greedy, then MTP auto with the context-blind planner (SD_SPEC_CTX_COST=0)
 //! and with the default context-aware one; token ids only, decode tok/s, acceptance, depth histogram, tokens equal).

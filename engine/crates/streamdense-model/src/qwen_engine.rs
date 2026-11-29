@@ -111,8 +111,9 @@ pub struct QwenOptions {
     pub ffn_stream_fast: bool,
     /// decode speed-ups that keep every output bit-identical (2026-11-03, decode_bench): the Mma twins on dynamic
     /// threadgroup memory (`GemvImpl::MmaD`, exact-pass matmuls only; gemv = Mma) and the encode-ahead synchronous
-    /// decode (`feed_stream` / `decode_sync` / `fsel_step` encode the next pass while the GPU runs this one).
-    /// Default off.
+    /// decode (`feed_stream` / `decode_sync` / `fsel_step` encode the next pass while the GPU runs this one; skipped
+    /// while the read-mask region or a dump is on). Default ON (2026-11-29: 27B plain decode q8 14.17 -> 15.28 tok/s, f32
+    /// logits bit-identical at every position); `SD_DECODE_FUSED=1|0` forces it at open (A/B and test runs).
     pub decode_fused: bool,
     /// context drafting (ctx_draft.rs, 2026-11-03, queue item 0b "D"): max drafts per verify pass (0 = off, the default;
     /// 1..=SPEC_DEPTH_MAX). Drafts come from the context (n-gram lookup over every token in the KV) and the draft table
@@ -178,7 +179,7 @@ impl Default for QwenOptions {
                       draft_vocab: None, spec_auto: false, spec_cost: Default::default(), draft_table: None,
                       draft_table_bytes: crate::spec_deep::DRAFT_TABLE_BYTES, activity: true, activity_batch: false, live_cap: 0, read_mask: false, ffn_select: false,
                       ffn_compact: None, ffn_stream_tokens: 0, ffn_stream_slots: 2, ffn_stream_host: false, ffn_stream_fast: false,
-                      decode_fused: false, ctx_draft: 0, mtp_ctx_draft: 0, verify_fused: false, verify_mixers: false, history_bytes: 0, gate_hold: false, ffn_x_capture: false,
+                      decode_fused: true, ctx_draft: 0, mtp_ctx_draft: 0, verify_fused: false, verify_mixers: false, history_bytes: 0, gate_hold: false, ffn_x_capture: false,
                       dflash: None, dflash_log_taps: false, dflash2: None, seqs: 1, rewind_bytes: 0 }
     }
 }
@@ -616,9 +617,10 @@ impl QwenEngine {
 
     pub fn open(dir: &str, opt: QwenOptions) -> Result<QwenEngine, String> {
         let mut opt = opt;
-        // A/B and test runs: SD_VERIFY_FUSED=1|0 forces the option (whole test files with the fused verify kernels)
+        // A/B and test runs: SD_VERIFY_FUSED / SD_VERIFY_MIXERS / SD_DECODE_FUSED=1|0 force the option (whole test files with the fused verify kernels)
         if let Ok(v) = std::env::var("SD_VERIFY_FUSED") { opt.verify_fused = v == "1"; }
         if let Ok(v) = std::env::var("SD_VERIFY_MIXERS") { opt.verify_mixers = v == "1"; }
+        if let Ok(v) = std::env::var("SD_DECODE_FUSED") { opt.decode_fused = v == "1"; }
         // NOT auto-applied: SpecCost::verify_fused() (K = 4 cheaper than K = 3, -28 ms at K >= 5) made the 27B 12 GB
         // ctx-draft planner draft more on context-heavy prompts (K 4..8 passes 116 -> 1256, acceptance 0.30 -> 0.21) and lose 10% there
         // (2026-11-03 connector); the measured 12 GB saving is ~15 ms per K = 8 pass. Pass it via spec_cost to try.

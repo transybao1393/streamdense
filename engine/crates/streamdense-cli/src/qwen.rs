@@ -9,6 +9,7 @@
 //!            --prefill-t N (fast prefill chunk rows, default 128) | --prefill-exact (K <= 8 GEMV prefill, bit-exact vs
 //!            MLX stepwise; the fast GEMM prefill is not: it is held to the teacher bar, plan U25)
 //!            --verify-fused (fused K-row verify matmuls for exact passes of 3..8 rows, bit-identical; default off)
+//!            --no-decode-fused (old decode loop; fused decode = MmaD GEMV twins + encode-ahead, bit-identical, is the default)
 //!            --draft-vocab FILE (with --mtp: pruned MTP draft head over the keep-list of `streamdense vocab keep`;
 //!            verify stays full-vocab, output unchanged; default off)
 //!   budget:  dry run (headers only): prints the arena table, exit 3 if it does not fit
@@ -203,6 +204,7 @@ pub fn main(a: &Args) {
     if let Some(t) = a.s("--prefill-t") { opt.prefill_t = t.parse().unwrap(); }
     opt.prefill_exact = a.has("--prefill-exact");
     opt.verify_fused = a.has("--verify-fused");
+    opt.decode_fused = !a.has("--no-decode-fused"); // fused decode: default on (bit-identical)
     if let Some(t) = a.s("--threads") { opt.load_threads = t.parse().unwrap(); }
     opt.draft_vocab = a.s("--draft-vocab").map(|p| p.into());
     let out_path = a.s("--out").or_else(|| a.s("--out-json"));

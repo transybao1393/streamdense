@@ -48,6 +48,10 @@ pub struct Gateway {
     /// fused K-row verify matmuls (engine `QwenOptions.verify_fused`, verify_fused_q4.metal): bit-identical, faster
     /// verify passes of 3..=8 rows. Default OFF until the 27B check passes; gateway --verify-fused / --no-verify-fused.
     pub verify_fused: bool,
+    /// fused decode in the full mode (engine `QwenOptions.decode_fused`: MmaD GEMV twins + encode-ahead): bit-identical
+    /// output, 27B plain decode ~8% faster per token. Default ON (2026-11-29); false or gateway --no-decode-fused = the
+    /// old decode loop. The 12 GB mode reads `[forheader] fused` instead.
+    pub decode_fused: bool,
     /// DFlash block drafter directory (engine `QwenOptions.dflash`, dflash.rs; kit export_engine.py output; gateway
     /// --drafter DIR / --no-drafter). "" = off (default). Relative paths resolve against the repo root. Full mode only:
     /// replaces the MTP drafts (MTP is not loaded) and turns snapshots off (they hold no drafter context). Output
@@ -94,7 +98,7 @@ pub struct Gateway {
 impl Default for Gateway {
     fn default() -> Self {
         Gateway { model: "models/qwen38_27b_mlx4".into(), port: 8898, max_ctx: 8192, kv: "auto".into(), mtp: true, spec_depth: SpecDepth::N(1), gemv: "mma".into(),
-                  draft_vocab: String::new(), draft_table: String::new(), verify_fused: false, drafter: String::new(), dflash2: String::new(),
+                  draft_vocab: String::new(), draft_table: String::new(), verify_fused: false, decode_fused: true, drafter: String::new(), dflash2: String::new(),
                   mtp_ctx_draft: 0, rewind_gb: 0.62, startup_cap_gb: 17.0, think: false,
                   cut_tool_call: "tool_use".into(), ckpt_reply_start: false, ckpt_system: false }
     }
@@ -756,6 +760,8 @@ mod tests {
         assert!(parse_str("[history]\nbudget_mb = 0.1\n").unwrap_err().contains("budget_mb"));
         assert!(parse_str("[history]\nfoo = 1\n").is_err());
         assert!(parse_str("[gateway]\nverify_fused = true\n").unwrap().gateway.verify_fused);
+        assert!(c.gateway.decode_fused, "the repo file keeps decode_fused on (default)");
+        assert!(!parse_str("[gateway]\ndecode_fused = false\n").unwrap().gateway.decode_fused);
         assert_eq!(c.gateway.mtp_ctx_draft, 0, "the repo file keeps mtp_ctx_draft off");
         assert_eq!(parse_str("[gateway]\nmtp_ctx_draft = 7\n").unwrap().gateway.mtp_ctx_draft, 7);
         assert!(parse_str("[gateway]\nmtp_ctx_draft = 8\n").is_err());

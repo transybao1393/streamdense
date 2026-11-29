@@ -15,6 +15,7 @@ const PROMPT: [u32; 13] = [760, 1512, 314, 938, 369, 279, 1974, 11, 323, 1036, 3
 fn dir() -> Option<String> {
     let d = format!("{}/models/tiny_qwen35", ROOT);
     if !std::path::Path::new(&d).exists() { eprintln!("SKIP: needs models/tiny_qwen35"); return None; }
+    if std::env::var("SD_DECODE_FUSED").is_ok() { eprintln!("SKIP: SD_DECODE_FUSED is set (this test compares off vs on)"); return None; }
     Some(d)
 }
 fn opt(fused: bool, set: Option<&Arc<CompactSet>>) -> QwenOptions {

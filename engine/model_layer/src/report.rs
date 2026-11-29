@@ -186,7 +186,7 @@ fn optimizations(engine: EngineKind, dir: &Path, root: &Value, q: Option<&QwenCo
         ("DFlash drafter", &[Main], drafter_state(conf, q)),
         ("forheader score file", &[Main], score_file_state(conf, q)),
         ("forheader 12 GB mode", &[Main], off("[forheader] mode, research, default \"off\"; needs the score file")),
-        ("fused decode", &[Main], on("QwenOptions.decode_fused default off; only the 12 GB mode turns it on ([forheader] fused)")),
+        ("fused decode", &[Main], on("QwenOptions.decode_fused default on (2026-11-29; [gateway] decode_fused, 12 GB mode [forheader] fused)")),
         ("fast prompt read", &[Main, DenseEngine], match engine {
             Main => on("QwenOptions.prefill_exact = false (default); streamed form only in the 12 GB mode ([forheader] fast)"),
             DenseEngine => on("PrefillMode::Gemm (default), prompts of >= 16 tokens"),

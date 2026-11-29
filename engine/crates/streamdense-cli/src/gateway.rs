@@ -4,7 +4,7 @@
 //!                     [--prefill-k N] [--prefill-t N] [--prefill-exact] [--threads N] [--host 127.0.0.1] [--name qwen38-27b]
 //!                     [--no-snapshots] [--snapshot-dir DIR] [--snapshot-max-files N] [--snapshot-max-gb GB] ([snapshots], default 32 / 8) [--no-activity]
 //!                     [--watcher-dir DIR (or $SD_WATCHER_DIR)] [--forheader off|12gb] [--no-fast] [--no-fused] [--ctx-draft | --no-ctx-draft | --ctx-draft-dry] [--plan (print the budget / 12 GB K and exit; loads nothing)]
-//!                     [--verify-fused | --no-verify-fused] [--history | --no-history] [--history-dir DIR] [--history-project DIR]
+//!                     [--verify-fused | --no-verify-fused] [--decode-fused | --no-decode-fused] [--history | --no-history] [--history-dir DIR] [--history-project DIR]
 //!                     [--drafter DIR | --no-drafter] [--dflash2 DIR | --no-dflash2] [--rewind-gb GB ([gateway] rewind_gb, 0 = off)] [--fold-ids (tests only)]
 //! streamdense gateway --print-env [--port N]   (shell exports for Claude Code; loads nothing)
 //! Anthropic Messages API on 127.0.0.1 served by the in-process engine (streamdense-gateway, docs/GATEWAY.md).
@@ -16,7 +16,8 @@
 //! --no-fast / --no-fused). Context drafts ([forheader] ctx_draft, default off; --ctx-draft / --no-ctx-draft): drafts from the context +
 //! the [gateway] draft_table, checked in one pass (engine ctx_draft.rs); --ctx-draft-dry keeps its RAM (same K) but decodes plainly (A/B).
 //! Fused verify matmuls ([gateway] / [forheader] verify_fused, default off; --verify-fused / --no-verify-fused): bit-identical,
-//! faster verify passes of 3..8 rows. History index ([history], default off; --history / --no-history, --history-dir,
+//! faster verify passes of 3..8 rows. Fused decode in the full mode ([gateway] decode_fused, default on; --decode-fused /
+//! --no-decode-fused): bit-identical, ~8% faster plain decode on the 27B. History index ([history], default off; --history / --no-history, --history-dir,
 //! --history-project): a third draft source of the 12 GB context drafts (streamdense-core history_index.rs); the
 //! updater thread (background QoS) re-scans the project dir at start, gets every finished reply, pauses during feeds.
 //! DFlash drafter ([gateway] drafter, default "" = off; --drafter DIR / --no-drafter; full mode only): block drafts from
@@ -107,7 +108,7 @@ fn session_line(opt: &QwenOptions, abort_gb: f64, snaps: Option<serde_json::Valu
         "exe_mtime": exe_mtime.map(utc_iso), "args": std::env::args().skip(1).collect::<Vec<_>>(),
         "cap_gb": opt.cap as f64 / 1e9, "abort_gb": abort_gb, "max_ctx": opt.max_ctx, "kv": if opt.kv == KvFormat::Q8 { "q8" } else { "bf16" },
         "mtp": opt.mtp, "spec_depth": opt.spec_depth, "spec_auto": opt.spec_auto, "mtp_ctx_draft": opt.mtp_ctx_draft, "seqs": opt.seqs,
-        "prefill_t": opt.prefill_t, "prefill_k": opt.prefill_k, "prefill_exact": opt.prefill_exact, "verify_fused": opt.verify_fused,
+        "prefill_t": opt.prefill_t, "prefill_k": opt.prefill_k, "prefill_exact": opt.prefill_exact, "verify_fused": opt.verify_fused, "decode_fused": opt.decode_fused,
         "mode_12gb": fh_on, "rewind": rewind, "snapshots": snaps, "profile": profile, "env": env})
 }
 
@@ -196,6 +197,11 @@ pub fn main(a: &Args) {
     opt.verify_fused = if fh_on { fhc.verify_fused } else { conf.cfg.gateway.verify_fused };
     if a.has("--verify-fused") { opt.verify_fused = true; }
     if a.has("--no-verify-fused") { opt.verify_fused = false; }
+    // fused decode (MmaD GEMV twins + encode-ahead, bit-identical): full mode flag > [gateway] decode_fused (default on);
+    // the 12 GB mode sets it from [forheader] fused / --no-fused in forheader_setup
+    opt.decode_fused = conf.cfg.gateway.decode_fused;
+    if a.has("--decode-fused") { opt.decode_fused = true; }
+    if a.has("--no-decode-fused") { opt.decode_fused = false; }
     // history index: flags > [history]; used by the 12 GB context drafts only (full-mode MTP does not take it yet)
     let mut hc = conf.cfg.history.clone();
     if a.has("--history") { hc.enabled = true; }

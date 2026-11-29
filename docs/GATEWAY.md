@@ -410,6 +410,17 @@ works as usual. `/health` and every request-log line carry `ram_mode`: `mode`, `
 live `footprint_gb` and `peak_footprint_gb`, and per request `stream` (`pieces`, `tokens`, `ssd_gb`, `wall_s`, `gpu_s`, …). The gateway in this
 mode has passed the tiny-model tests and a 27B smoke (2026-11-03, 101 everyday prompts: peak 11.76 GB, 19.7 tok/s with `fast` + `fused`, text identical to the research harness 101 / 101).
 
+### Fused decode in the full mode (2026-11-29, default on)
+
+`[gateway] decode_fused = true` (default; `false` or `--no-decode-fused` = the old decode loop, `--decode-fused` forces
+it on): the exact-pass matmuls run the MmaD twins (dynamic threadgroup memory) and, when the read-mask region is off,
+the next decode pass is encoded while the GPU runs the current one. Output bit-identical: real 27B, f32 logits of
+plain greedy decode equal bit for bit at 624 / 624 positions (4 prompts x 48 tokens in bf16 / q8 KV, read mask on and
+off, and an 8,162-token prompt in q8 KV), MTP verify rows still bit-identical to plain. Speed (q8 KV, N 128, 3 rounds):
+plain 14.17 -> 15.28 tok/s (+7.8%), MTP auto 28.67 -> 29.19 (+1.8%); 8K prompt: plain 13.78 -> 14.53, MTP auto
+22.71 -> 24.46. Peak footprint unchanged (15.33 GB short, 15.66 GB at 8K). The 12 GB mode keeps `[forheader] fused`.
+`qwen serve`: `--no-decode-fused`. Engine env `SD_DECODE_FUSED=0|1` forces it (tests, A/B).
+
 ### Context drafts, fused verify, history index (2026-11-03, default off)
 
 - `[forheader] ctx_draft = true` (or `--ctx-draft`): drafts from text already in the context (+ `[gateway] draft_table`),
