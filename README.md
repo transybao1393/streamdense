@@ -6,7 +6,8 @@ over the Anthropic Messages API so coding agents (for example Claude Code) and t
 
 <p align="center"><img src="docs/dataflow.svg" alt="System overview (animated): coding agents such as Claude Code, or the SwiftUI app, send requests to streamdense gateway (Anthropic Messages API on 127.0.0.1:8898, KV prefix reuse and snapshots); the engine runs Qwen3.8-27B 4-bit on the Metal GPU with MTP speculative decoding; weights come from the SSD into RAM under the sd-watchdog hard cap of 16 GB, either the full model or the 12 GB mode (compact FFN chosen per prompt); tokens stream back to the client" width="100%"></p>
 
-<p align="center"><img src="docs/assets/demo.gif" alt="Terminal-style recording of Qwen3.8-27B (MLX 4-bit + MTP) on a Mac mini M4 Pro 48 GB streaming a Rust palindrome function through the streamdense gateway, with a live tokens-per-second counter; final stats 23.7 tok/s decode, 164 tokens, first token 0.66 s" width="100%"></p>
+<p align="center"><img src="docs/assets/demo.gif" alt="Terminal-style recording of Qwen3.8-27B (MLX 4-bit + MTP) on a Mac mini M4 Pro 48 GB streaming a Rust palindrome function through the streamdense gateway, with a live tokens-per-second counter; final stats 23.7 tok/s decode, 164 tokens, first token 0.66 s (recorded on an earlier build)" width="100%"></p>
+<p align="center"><sub>Demo recorded through the gateway on an earlier build; current numbers are below.</sub></p>
 
 ## Headline numbers
 
@@ -50,8 +51,8 @@ model; MTP output was identical to plain in every run.
   | ~32,560 | default | 0 / 0 / 47 | 188 / 188 | 0.16 |
 
   In total 4,512 verified positions, short and long contexts, zero mismatches. The attention kernels are also checked
-  on their own (no model, 0.26 GB): verify passes of 1–8 rows are bit-identical to one-row passes at 221 positions up
-  to 32,768 keys, including the split-K chunk edges (`verify_attn_long_bit_identical` in `verify_bench.rs`).
+  on their own (no model, 0.26 GB): verify passes of 1–8 rows are bit-identical to one-row passes at 221 (position, row count) pairs
+  up to 32,768 keys, each in bf16 and 8-bit KV (442 passes), including the split-K chunk edges (`verify_attn_long_bit_identical` in `verify_bench.rs`).
 
   Decode speed by context (128 greedy tokens, timed without the checks; MTP output identical to plain in every run):
 
@@ -63,7 +64,7 @@ model; MTP output was identical to plain in every run.
   | ~32,560 | 8-bit (default) | 11.34 tok/s | **13.70 tok/s** | **16.56 GB** |
   | Before: ~12,200 / ~32,560 | bf16 | 11.97 / 10.33 tok/s | 13.13 / 9.94 tok/s | 16.14 / 17.55 GB |
 
-  All rows include every change below. Repeated runs of the same row vary by up to about 7% (for example 12K bf16
+  All rows except "Before" include every change below. Repeated runs of the same row vary by up to about 7% (for example 12K bf16
   MTP measured 15.55, 15.77 and 16.48 tok/s on different runs).
 
   Copy-heavy output at long context (an edit prompt that rewrites the last 80 lines of the code in the prompt,
@@ -71,13 +72,13 @@ model; MTP output was identical to plain in every run.
 
   | Context | Plain | MTP auto | Context drafts | MTP + context drafts | Peak RAM |
   |---|---|---|---|---|---|
-  | ~12,200 | 13.29 tok/s | 37.02 tok/s | 33.64 tok/s | **37.44 tok/s** | 15.77 GB |
+  | ~12,200 (earlier run) | 13.29 tok/s | 37.02 tok/s | 33.64 tok/s | **37.44 tok/s** | 15.77 GB |
   | ~32,560 | 11.27 tok/s | 25.81 tok/s | **32.32 tok/s** | 29.42 tok/s | 16.58 GB |
 
   MTP auto depth uses re-measured attention costs per key (the 8-bit table was 2.4–3x too steep) and weighs each
   acceptance estimate by how much evidence it has, so copy output keeps deep passes and prose gets shallower ones.
   MTP + context drafts (`[gateway] mtp_ctx_draft = 7`, default 0 = off) fills each pass from a suffix match in the
-  context first, then MTP; on prose at 32K it is 8% slower than MTP alone (13.18 vs 14.34 tok/s), so it is off by default (the `coding` profile turns it on, since coding output copies a lot).
+  context first, then MTP; on prose at 32K it is 8% slower than MTP alone (13.18 vs 14.34 tok/s, bf16 KV, one run), so it is off by default (the `coding` profile turns it on, since coding output copies a lot).
 
   What changed: MTP auto depth now counts the attention cost of each verify row at long context, so MTP is faster
   than plain at 32K too (it was slower before); verify attention above 8,192 keys uses a faster split-K kernel (bf16
@@ -101,12 +102,12 @@ model; MTP output was identical to plain in every run.
   | ~32,560 summarize | 8-bit | 8.81 tok/s | 9.98 tok/s | 11.34 tok/s | 13.70 tok/s (MTP) | 17.60 / 16.56 GB |
   | ~32,560 edit | 8-bit | 8.98 tok/s | 12.63 tok/s | 11.27 tok/s | 32.32 tok/s (context drafts) | 17.60 / 16.58 GB |
 
-  Plain llama.cpp decodes at 0.7–0.8x our plain speed with the same RAM; its prompt read (72–79 tok/s, 426–455 s
+  Plain llama.cpp decodes at 0.7–0.8x our plain speed under the same RAM cap; its prompt read (72–79 tok/s, 426–455 s
   at 32K) is about the same as ours, and about 10% slower with MTP on. With MTP on both sides, streamdense is 1.10x
-  faster at 12K and 1.4x (prose) to 2.6x (edit) faster at 32K, using about 1 GB less RAM. llama.cpp's MTP output
+  faster at 12K and 1.4x (prose) to 2.0x (edit) faster at 32K (2.6x on the edit with context drafts), using about 1 GB less RAM. llama.cpp's MTP output
   equals its plain output. Its tokenizer gives the same token ids; the two quantizations differ, so greedy outputs
   share the first tokens and then diverge (first difference at token 10 of the 12K prompt).
-- Prompt reading (prefill) runs at about 75–80 tok/s cold. With KV prefix reuse, follow-up turns of a Claude Code
+- Prompt reading (prefill) runs at about 72–80 tok/s cold (72 at 32K, about 79 at 12K). With KV prefix reuse, follow-up turns of a Claude Code
   session start in 0.4–1.5 s, and a new session that restores a snapshot of the shared system prompt starts in 0.66 s.
 - Decode is memory-bandwidth bound: a full-model pass reads about 15 GB of weights, two thirds of it FFN.
 
@@ -115,7 +116,7 @@ model; MTP output was identical to plain in every run.
 - A Mac with Apple Silicon (Metal GPU) and enough unified memory for the 16 GB cap (18 GB for 32K
   context) plus room for the OS.
 - Rust (stable; CI pins 1.97.1). Xcode / Swift for the app (macOS 14+).
-- About 15 GB of disk for the 4-bit model.
+- About 16 GB of disk for the 4-bit model.
 
 ## Build
 
