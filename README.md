@@ -4,137 +4,139 @@ Rust + Metal + Swift inference engine for dense models on Apple Silicon. It runs
 under a hard RAM cap, with MTP speculative decoding whose output is identical to plain greedy decoding, and serves it
 over the Anthropic Messages API so coding agents (for example Claude Code) and the bundled SwiftUI app can use it locally.
 
-In short (Mac mini M4 Pro 48 GB, the only Mac it has been measured on): the engine uses at most 15.4 GB of RAM at short
-context and 16.6 GB at 32K. MTP decode is about 1.1x faster than plain on prose and 2.1x on code (1.2x and 2.5x with
-fused verify), with output identical to plain. Prompt reading is the weak spot: about 72–80 tok/s, so a cold 32K prompt takes about 7.5 minutes. A 24 GB Mac
-should fit but is untested; a 16 GB Mac does not fit. Against mlx-lm on the same weights, our plain decode is
-within about 2% on short prompts and level at 8K; MTP makes us about 1.05x faster on prose and 2.0x on code (1.25x and
-2.5x with fused verify).
+In short (Mac mini M4 Pro 48 GB, the only Mac it has been measured on):
+- Peak RAM 15.4 GB at short context, 16.6 GB at 32K (8-bit KV).
+- Against mlx-lm on the same weights: plain decode about 2% behind on short prompts and level at 8K; with MTP (output
+  identical to plain) 1.25x faster on prose and 2.5x on code, using less RAM.
+- Prompt reading is the weak spot: about 82–92 tok/s cold (slower as the prompt grows), so a cold 32K prompt takes
+  about 6.6 minutes.
+- A 24 GB Mac should fit but is untested; a 16 GB Mac does not fit.
+
+## Compared with mlx-lm
+
+mlx-lm (0.32.2, mlx 0.32.4) runs the exact same MLX 4-bit weights, so it is the fairest baseline. Same session
+(2026-11-29), same machine, greedy, 128 tokens unless noted, mean of 3 rounds alternating which engine ran first;
+streamdense with its defaults (8-bit KV, fused decode, fused verify, MTP auto); peak RAM is the process footprint
+measured by `sd-watchdog` for both. mlx-lm has no MTP for this model. MTP output was identical to plain in every run.
+
+| Prompt | mlx-lm plain | streamdense plain | streamdense MTP auto | Prompt read (mlx-lm / ours) | Peak RAM (mlx-lm / ours) |
+|---|---|---|---|---|---|
+| Short, prose | 14.97 tok/s | 14.80 tok/s | 18.69 tok/s | – | 15.93 / 15.33 GB |
+| Short, code | 15.02 tok/s | 14.32 tok/s | 37.89 tok/s | – | 15.93 / 15.33 GB |
+| Short, arithmetic | 14.86 tok/s | 14.70 tok/s | 33.72 tok/s | – | – |
+| Short, repetitive | 15.14 tok/s | 14.90 tok/s | 45.72 tok/s | – | – |
+| ~8,160 summarize (64 tokens) | 14.68 tok/s | 14.83 tok/s | 23.62 tok/s* | 96.2 / 91.8 tok/s | 17.81 / 15.66 GB |
+
+\* Measured before fused verify became the default.
+
+- Plain decode, streamdense vs mlx-lm: 1–5% behind per short prompt (mean of the four: 14.68 vs 15.00 tok/s, about 2%
+  behind) and level at 8K (14.83 vs 14.68). It was about 10% behind earlier the same day, before two bit-identical
+  changes (fused decode on by default; a faster FFN down-projection kernel).
+- MTP auto vs mlx-lm plain: 1.25x on prose (18.69 / 14.97), 2.5x on code (37.89 / 15.02), 2.3x on arithmetic (33.72 /
+  14.86), 3.0x on the repetitive prompt (45.72 / 15.14) and 1.6x on the 8K summary (23.62 / 14.68).
+- Prompt read: mlx-lm is about 5% faster (96.2 vs 91.8 tok/s at 8K).
+- RAM: mlx-lm at its default settings did not fit the 8K prompt under an 18 GB cap (stopped at 18.03 GB); it fit only
+  with `prefill_step_size=512` and a 512 MB buffer cache limit, and still used 2.2 GB more than streamdense (17.81 vs
+  15.66 GB); 0.6 GB more at short context.
+- The machine was noisy in this session (per-round means: mlx-lm 14.6–15.7, ours 14.1–15.5 tok/s).
+
+## Headline numbers
+
+Qwen3.8-27B, MLX 4-bit, greedy decode on a Mac mini M4 Pro (48 GB), one model process, under `sd-watchdog` (hard RAM
+cap 16 GB at the default 8K context, 18 GB for the 32K rows below).
+
+| Peak RAM | Decode (short prompts, 128 tokens, 8-bit KV) |
+|---|---|
+| 15.4 GB (hard cap 16 GB) | 14.7 tok/s plain · 18.7 (prose) to 37.9 (code) tok/s with MTP auto |
+
+Measured 2026-11-29 with step 3 of [Check the numbers yourself](#check-the-numbers-yourself) on a fresh download of the
+model, mean of 3 rounds (the same session as the mlx-lm table above; plain = mean of the four short prompts). MTP
+output was identical to plain in every run. Peak RAM is the highest seen at short context (15.38 GB, in the exactness
+run; 15.33 GB in the speed runs); 15.7 GB at 8K and 16.6 GB at 32K with 8-bit KV.
+
+- MTP is lossless: every policy produces the same tokens as plain greedy decoding. On the 27B, the f32 logits of every
+  MTP-verified position were compared bit for bit with plain one-token decode, on short prompts and on prompts up to
+  32,537 tokens, in several engine setups: 4,888 positions, zero mismatches (plus repeated short-prompt runs). Tables,
+  setups and the kernel-level checks: [docs/EXACTNESS.md](docs/EXACTNESS.md).
+- Prompt reading (prefill) is the weak spot: about 82–92 tok/s cold with the default 8-bit KV (92 at 8K, 86 at 12K, 82 at 32K),
+  so the first read of a 32K prompt takes about 6.6 minutes. With KV prefix reuse, follow-up turns of a Claude Code
+  session start in 0.4–1.5 s, and a new session that restores a snapshot of the shared system prompt starts in 0.66 s.
+- Decode is memory-bandwidth bound: a full-model pass reads about 15 GB of weights, two thirds of it FFN.
 
 <p align="center"><img src="docs/dataflow.svg" alt="System overview (animated): coding agents such as Claude Code, or the SwiftUI app, send requests to streamdense gateway (Anthropic Messages API on 127.0.0.1:8898, KV prefix reuse and snapshots); the engine runs Qwen3.8-27B 4-bit on the Metal GPU with MTP speculative decoding; weights come from the SSD into RAM under the sd-watchdog hard cap of 16 GB, either the full model or the experimental 12 GB mode (compact FFN chosen per prompt; not lossless, not measured here); tokens stream back to the client" width="100%"></p>
 
 <p align="center"><img src="docs/assets/demo.gif" alt="Terminal-style recording of Qwen3.8-27B (MLX 4-bit + MTP) on a Mac mini M4 Pro 48 GB streaming a Rust palindrome function through the streamdense gateway, with a live tokens-per-second counter; final stats 23.7 tok/s decode, 164 tokens, first token 0.66 s (recorded on an earlier build)" width="100%"></p>
-<p align="center"><sub>Demo recorded through the gateway on an earlier build; current numbers are below.</sub></p>
+<p align="center"><sub>Demo recorded through the gateway on an earlier build; current numbers are above.</sub></p>
 
-## Headline numbers
+## Long context
 
-Qwen3.8-27B, MLX 4-bit, greedy decode on a Mac mini M4 Pro (48 GB), one model process, under `sd-watchdog` (hard RAM cap 16 GB at the
-default 8K context, 18 GB for the 32K rows below).
+Current build, 2026-11-29, 128 greedy tokens, one run per row, prompts from
+[`engine/testdata/prompts/`](engine/testdata/prompts) (chat-templated token ids built from this repo's source; see
+step 3 of [Check the numbers yourself](#check-the-numbers-yourself)). MTP output was identical to plain in every run.
+Plain decode varies by about ±7% from run to run.
 
-| Peak RAM | Decode (short prompts, 128 tokens, 8-bit KV) |
-|---|---|
-| 15.3 GB with MTP (hard cap 16 GB) | 14.7 tok/s plain · 15.7 (prose) to 30.3 (code) tok/s with MTP auto · 18.7 to 37.9 tok/s with MTP auto + fused verify (on in the `coding` profile) |
+Decode by context (summarize prompt: "Summarize what this Rust code does, file by file." + code):
 
-Measured 2026-11-29 with step 3 of [Check the numbers yourself](#check-the-numbers-yourself) on a fresh download of the
-model, mean of 3 rounds; MTP output was identical to plain in every run.
+| Prompt tokens | KV | Plain | MTP auto | Peak RAM | Prompt read (cold) |
+|---|---|---|---|---|---|
+| 12,195 | bf16 | 13.47 tok/s | 16.25 tok/s | 16.15 GB | 148 s |
+| 12,195 | 8-bit (default) | 13.64 tok/s | 16.79 tok/s | 15.76 GB | 142 s |
+| 32,537 | bf16 | 13.02 tok/s | 15.10 tok/s | 17.56 GB | 425 s |
+| 32,537 | 8-bit (default) | 13.28 tok/s | **13.68 tok/s** | **16.56 GB** | 395 s |
+| Before the long-context work: ~12,200 / ~32,560 | bf16 | 11.97 / 10.33 tok/s | 13.13 / 9.94 tok/s | 16.14 / 17.55 GB | – |
 
-- MTP and fused verify are lossless: every policy produces the same tokens as plain greedy decoding. Checked per
-  position on the 27B (2026-11-15; the default and fused setups re-run 2026-11-29 with the same result): at draft depths 2, 4, 7 and auto, on prose, code, arithmetic and repetitive prompts,
-  in four engine setups (default; fused verify matmuls; batched verify attention, once on its short-context path and
-  once with its batched two-pass kernels forced on), all 3,008 verified positions had f32 logits bit-identical to
-  plain one-token decode, including positions where the top-2 logit gap was 0.04
-  ([`mtp_exact_27b.rs`](engine/crates/streamdense-model/tests/mtp_exact_27b.rs)).
+Prompt read in tok/s: 12K 86 (8-bit) / 82 (bf16), 32K 82 (8-bit) / 77 (bf16). 32K with bf16 KV needs a RAM cap of
+about 18 GB.
 
-  | Prompt | Logits bit-identical (4 setups) | MTP acceptance, depth 2 / 4 / 7 / auto |
-  |---|---|---|
-  | Prose | 752 / 752 | 0.48 / 0.30 / 0.18 / 0.30 |
-  | Code | 752 / 752 | 1.00 / 0.91 / 0.84 / 0.75 |
-  | Arithmetic | 752 / 752 | 0.88 / 0.86 / 0.64 / 0.51 |
-  | Repetitive | 752 / 752 | 1.00 / 1.00 / 1.00 / 0.86 |
+Copy-heavy output (edit prompt, 8-bit KV): the instruction names the last file of the code in the prompt and says it
+has two `eprintln!` calls to replace with `log::info!`, keeping the code otherwise identical (with a plainer wording,
+"the last 80 lines", the 27B answered in prose at 32K instead of copying the code):
 
-  47 positions per run, 4 depths, 4 setups. Acceptance is for the default setup (forcing the two-pass kernels changes
-  attention rounding for plain and MTP decode alike, so the prose reply and its acceptance differ there). Peak RAM
-  15.4 GB, about 1 minute per run including the model load.
+| Prompt tokens | Plain | MTP auto | Context drafts | MTP + context drafts | Peak RAM |
+|---|---|---|---|---|---|
+| 12,193 | 12.93 tok/s | 33.45 tok/s | **47.37 tok/s** | 44.45 tok/s | 15.78 GB |
+| 32,526 | 13.25 tok/s | 29.16 tok/s | 27.04 tok/s | **30.39 tok/s** | 16.58 GB |
 
-  Long contexts, where decode crosses the 1,024-key switch to two-pass attention and the 8,192-key switch to the
-  split-K path (prompts built from this repo's source; 47 decode positions x 4 depths per run and setup):
+MTP auto depth uses re-measured attention costs per key (the 8-bit table was 2.4–3x too steep) and weighs each
+acceptance estimate by how much evidence it has, so copy output keeps deep passes and prose gets shallower ones.
+MTP + context drafts (`[gateway] mtp_ctx_draft = 7`, default 0 = off) fills each pass from a suffix match in the
+context first, then MTP; on prose at 32K it was 8% slower than MTP alone on an earlier build (13.18 vs 14.34 tok/s,
+bf16 KV, one run), so it is off by default (the `coding` profile turns it on, since coding output copies a lot).
 
-  | Prompt tokens | Setups | Keys at decode: <1,024 / 1,024–8,192 / >8,192 | Logits bit-identical | Smallest top-2 gap |
-  |---|---|---|---|---|
-  | ~1,000 | default, batched verify attention | 23 / 24 / 0 | 376 / 376 | 0.034 |
-  | ~4,000 | default | 0 / 47 / 0 | 188 / 188 | 0.0099 |
-  | ~8,170 | default, batched verify attention, fused verify | 0 / 22 / 25 | 564 / 564 | 0.34 |
-  | ~12,200 | default | 0 / 0 / 47 | 188 / 188 | 0.13 |
-  | ~32,560 | default | 0 / 0 / 47 | 188 / 188 | 0.16 |
+What changed in the long-context work: MTP auto depth now counts the attention cost of each verify row at long
+context, so MTP is faster than plain at 32K too (it was slower before); verify attention above 8,192 keys uses a
+faster split-K kernel (bf16 and 8-bit KV); one-row decode attention shares key reads across the query heads of a KV
+head (21–31% faster from 4K to 32K keys, bit-identical); and 8-bit KV is the default (bf16 in the 12 GB mode;
+`[gateway] kv = "bf16"` to force bf16), saving about 1 GB at 32K. The fast prompt read writes and reads 8-bit KV
+directly; on an earlier build that cut the cold 32K read with 8-bit KV from 950 s to 453 s (395 s on the current build,
+table above).
 
-  In total 4,512 verified positions, short and long contexts, zero mismatches. The attention kernels are also checked
-  on their own (no model, 0.26 GB): verify passes of 1–8 rows are bit-identical to one-row passes at 221 (position, row count) pairs
-  up to 32,768 keys, each in bf16 and 8-bit KV (442 passes), including the split-K chunk edges (`verify_attn_long_bit_identical` in `verify_bench.rs`).
+DFlash2 (optional drafter, off by default) at long context on an earlier build, output identical to plain: 15.17 tok/s
+at ~12,200 (bf16 KV, plain 12.65, peak 16.66 GB) and 11.09 tok/s at ~32,560 (8-bit KV, plain 11.81, peak 17.06 GB).
+Its drafter sees only the last 2,048 positions, so acceptance drops to 0.24–0.29; MTP stays the default.
 
-  Decode speed by context (128 greedy tokens, timed without the checks; MTP output identical to plain in every run):
+### Compared with llama.cpp
 
-  | Context | KV | Plain | MTP auto | Peak RAM |
-  |---|---|---|---|---|
-  | ~12,200 | bf16 | 11.51 tok/s | 15.55 tok/s | 16.14 GB |
-  | ~12,200 | 8-bit (default) | 12.07 tok/s | 14.82 tok/s | 15.75 GB |
-  | ~32,560 | bf16 | 11.33 tok/s | 14.49 tok/s | 17.56 GB |
-  | ~32,560 | 8-bit (default) | 11.34 tok/s | **13.70 tok/s** | **16.56 GB** |
-  | Before: ~12,200 / ~32,560 | bf16 | 11.97 / 10.33 tok/s | 13.13 / 9.94 tok/s | 16.14 / 17.55 GB |
+The Unsloth GGUF of the same model at the same size (`unsloth/Qwen3.8-27B-GGUF`, UD-IQ4_XS, 14.35 GB) in llama.cpp
+(build 12110, Metal, flash attention, weights loaded into RAM, greedy; MTP = its own `--spec-type draft-mtp` with the
+MTP head in the GGUF), same prompts, machine and 18 GB RAM cap. The streamdense columns are the streamdense build of
+2026-11-16/17 (same days as llama.cpp) and the original prompt files:
 
-  All rows except "Before" include every change below. Repeated runs of the same row vary by up to about 7% (for example 12K bf16
-  MTP measured 15.55, 15.77 and 16.48 tok/s on different runs).
+| Prompt | KV | llama.cpp plain | llama.cpp MTP | streamdense plain (2026-11-16/17) | streamdense best (2026-11-16/17) | Peak RAM, MTP (llama.cpp / ours) |
+|---|---|---|---|---|---|---|
+| ~12,200 summarize | 16-bit | 8.88 tok/s | 14.27 tok/s | 12.17 tok/s | 15.77 tok/s (MTP) | 17.26 / 16.14 GB |
+| ~32,560 summarize | 16-bit | 8.43 tok/s | over the cap (18.35 GB at load) | 11.33 tok/s | 14.49 tok/s (MTP) | – / 17.56 GB |
+| ~32,560 summarize | 8-bit | 8.81 tok/s | 9.98 tok/s | 11.34 tok/s | 13.70 tok/s (MTP) | 17.60 / 16.56 GB |
+| ~32,560 edit | 8-bit | 8.98 tok/s | 12.63 tok/s | 11.27 tok/s | 25.81 tok/s (MTP) · 32.32 tok/s (context drafts) | 17.60 / 16.58 GB |
 
-  Copy-heavy output at long context (an edit prompt that rewrites the last 80 lines of the code in the prompt,
-  8-bit KV, output identical to plain in every run):
-
-  | Context | Plain | MTP auto | Context drafts | MTP + context drafts | Peak RAM |
-  |---|---|---|---|---|---|
-  | ~12,200 (earlier run) | 13.29 tok/s | 37.02 tok/s | 33.64 tok/s | **37.44 tok/s** | 15.77 GB |
-  | ~32,560 | 11.27 tok/s | 25.81 tok/s | **32.32 tok/s** | 29.42 tok/s | 16.58 GB |
-
-  MTP auto depth uses re-measured attention costs per key (the 8-bit table was 2.4–3x too steep) and weighs each
-  acceptance estimate by how much evidence it has, so copy output keeps deep passes and prose gets shallower ones.
-  MTP + context drafts (`[gateway] mtp_ctx_draft = 7`, default 0 = off) fills each pass from a suffix match in the
-  context first, then MTP; on prose at 32K it is 8% slower than MTP alone (13.18 vs 14.34 tok/s, bf16 KV, one run), so it is off by default (the `coding` profile turns it on, since coding output copies a lot).
-
-  What changed: MTP auto depth now counts the attention cost of each verify row at long context, so MTP is faster
-  than plain at 32K too (it was slower before); verify attention above 8,192 keys uses a faster split-K kernel (bf16
-  and 8-bit KV); one-row decode attention shares key reads across the query heads of a KV head (21–31% faster from
-  4K to 32K keys, bit-identical); and 8-bit KV is the default (bf16 in the 12 GB mode; `[gateway] kv = "bf16"` to force bf16), saving about 1 GB
-  at 32K. The fast prompt read now writes and reads 8-bit KV directly, so the 32K prompt reads in 453 s with 8-bit KV
-  (950 s before, ~450 s with bf16). 32K with bf16 KV needs a RAM cap of about 18 GB.
-
-  DFlash2 (optional drafter, off by default) at long context, output identical to plain: 15.17 tok/s at ~12,200
-  (bf16 KV, plain 12.65, peak 16.66 GB) and 11.09 tok/s at ~32,560 (8-bit KV, plain 11.81, peak 17.06 GB). Its
-  drafter sees only the last 2,048 positions, so acceptance drops to 0.24–0.29; MTP stays the default.
-
-  For comparison, the Unsloth GGUF of the same model at the same size (`unsloth/Qwen3.8-27B-GGUF`, UD-IQ4_XS,
-  14.35 GB) in llama.cpp (build 12110, Metal, flash attention, weights loaded into RAM, greedy; MTP = its own
-  `--spec-type draft-mtp` with the MTP head in the GGUF), same prompts, machine and 18 GB RAM cap:
-
-  | Prompt | KV | llama.cpp plain | llama.cpp MTP | streamdense plain | streamdense best | Peak RAM, MTP (llama.cpp / ours) |
-  |---|---|---|---|---|---|---|
-  | ~12,200 summarize | 16-bit | 8.88 tok/s | 14.27 tok/s | 12.17 tok/s | 15.77 tok/s (MTP) | 17.26 / 16.14 GB |
-  | ~32,560 summarize | 16-bit | 8.43 tok/s | over the cap (18.35 GB at load) | 11.33 tok/s | 14.49 tok/s (MTP) | – / 17.56 GB |
-  | ~32,560 summarize | 8-bit | 8.81 tok/s | 9.98 tok/s | 11.34 tok/s | 13.70 tok/s (MTP) | 17.60 / 16.56 GB |
-  | ~32,560 edit | 8-bit | 8.98 tok/s | 12.63 tok/s | 11.27 tok/s | 32.32 tok/s (context drafts) | 17.60 / 16.58 GB |
-
-  Plain llama.cpp decodes at 0.7–0.8x our plain speed under the same RAM cap; its prompt read (72–79 tok/s, 426–455 s
-  at 32K) is about the same as ours, and about 10% slower with MTP on. With MTP on both sides, streamdense is 1.10x
-  faster at 12K and 1.4x (prose) to 2.0x (edit) faster at 32K (2.6x on the edit with context drafts), using about 1 GB less RAM. llama.cpp's MTP output
-  equals its plain output. Its tokenizer gives the same token ids; the two quantizations differ, so greedy outputs
-  share the first tokens and then diverge (first difference at token 10 of the 12K prompt).
-
-  mlx-lm (0.32.2, mlx 0.32.4) runs the exact same MLX 4-bit weights, so it is the fairest baseline (2026-11-29, greedy,
-  same machine; mlx-lm has no MTP for this model). Mean of 3 rounds, alternating which engine ran first; peak RAM is the
-  process footprint measured by `sd-watchdog` for both:
-
-  | Prompt | mlx-lm plain | streamdense plain | streamdense MTP auto (+ fused verify) | Prompt read (mlx-lm / ours) | Peak RAM (mlx-lm / ours) |
-  |---|---|---|---|---|---|
-  | Short, prose | 14.97 tok/s | 14.80 tok/s | 15.73 (18.69) tok/s | – | 15.93 / 15.33 GB |
-  | Short, code | 15.02 tok/s | 14.32 tok/s | 30.29 (37.89) tok/s | – | 15.93 / 15.33 GB |
-  | ~8,160 summarize (64 tokens) | 14.68 tok/s | 14.83 tok/s | 23.62 tok/s | 96.2 / 91.8 tok/s | 17.81 / 15.66 GB |
-
-  The machine was noisier in this session (per-round means: mlx-lm 14.6–15.7, ours 14.1–15.5 tok/s). Our plain decode is
-  within about 2% of mlx-lm on short prompts and level at 8K (it was 10% behind before fused decode and a faster FFN
-  down-projection kernel, both bit-identical); mlx-lm's prompt read is about 5% faster. Its default settings did not
-  fit the 8K prompt under an 18 GB cap (stopped at 18.03 GB); it fit only with `prefill_step_size=512` and a 512 MB
-  buffer cache limit, still using about 2 GB more than ours. Our gain over mlx-lm comes from MTP: about 1.05x on prose,
-  1.6x on the 8K summary and 2.0x on code, and 1.25x / 2.5x with fused verify.
-- Prompt reading (prefill) is the weak spot: about 72–80 tok/s cold (72 at 32K, about 79 at 12K), so the first read of
-  a 32K prompt takes about 7.5 minutes. With KV prefix reuse, follow-up turns of a Claude Code
-  session start in 0.4–1.5 s, and a new session that restores a snapshot of the shared system prompt starts in 0.66 s.
-- Decode is memory-bandwidth bound: a full-model pass reads about 15 GB of weights, two thirds of it FFN.
+Plain llama.cpp decodes at 0.7–0.8x the plain speed of that streamdense build under the same RAM cap; its prompt read
+(72–79 tok/s, 426–455 s at 32K) was about the same as that build's, and about 10% slower with MTP on. With MTP on both
+sides, streamdense (2026-11-16/17) vs llama.cpp is 1.10x faster at 12K (15.77 / 14.27) and 1.4x (prose, 13.70 / 9.98)
+to 2.0x (edit, 25.81 / 12.63) faster at 32K (2.6x on the edit with context drafts, 32.32 / 12.63), using about 1 GB
+less RAM. llama.cpp's MTP output equals its plain output. Its tokenizer gives the same token ids; the two
+quantizations differ, so greedy outputs share the first tokens and then diverge (first difference at token 10 of the
+12K prompt). The current build is faster than these streamdense columns: plain on the summarize prompt 13.0–13.6 tok/s
+instead of 11.3–12.2, and MTP the same or faster (tables above; the edit prompt wording has changed since).
 
 ## Requirements
 
@@ -189,9 +191,10 @@ Options, snapshots and the request log are described in [docs/GATEWAY.md](docs/G
 
 ## Check the numbers yourself
 
-The numbers above come from the commands below (the long-context prompt files are not in the repo yet, see step 3). Speeds depend on the Mac (memory bandwidth); the table numbers
-are from a Mac mini M4 Pro 48 GB, and repeated runs vary by up to about 7%. Run one model process at a time; the 27B steps
-peak at 15.4–16.6 GB, so leave that much free plus room for the OS (we kept 22 GB free on the 48 GB Mac).
+The numbers above come from the commands below. Speeds depend on the Mac (memory bandwidth); the table numbers are
+from a Mac mini M4 Pro 48 GB, and repeated runs vary by up to about 7%. Run one model process at a time; the 27B steps
+peak at 15.4 GB (short prompts) to 17.6 GB (32K, bf16 KV), so leave that much free plus room for the OS (we kept 22 GB
+free on the 48 GB Mac).
 
 **1. Attention kernels are bit-identical (no model, about 0.3 GB, about 10 s after the build)**
 
@@ -209,10 +212,12 @@ cd engine
 cargo build --release
 T=$(cargo test --release -p streamdense-model --test mtp_exact_27b --no-run 2>&1 | grep -o 'target/release/deps/mtp_exact_27b-[0-9a-f]*' | head -1)
 target/release/sd-watchdog --cap-gb 17 --margin-gb 0 -- $T --ignored --nocapture --test-threads 1
-SD_VERIFY_FUSED=1 target/release/sd-watchdog --cap-gb 17 --margin-gb 0 -- $T --ignored --nocapture --test-threads 1   # fused verify
+SD_VERIFY_FUSED=0 target/release/sd-watchdog --cap-gb 17 --margin-gb 0 -- $T --ignored --nocapture --test-threads 1   # without fused verify
 ```
 
-The table at the end counts bit-identical positions per prompt and depth; any mismatch fails the test.
+The table at the end counts bit-identical positions per prompt and depth; any mismatch fails the test. Long-context
+exactness uses the same binary with a prompt file (see step 3), e.g.
+`SD_EXACT_PROMPT_FILE=testdata/prompts/summarize_8k.ids SD_EXACT_MAX_CTX=10240`. Results: [docs/EXACTNESS.md](docs/EXACTNESS.md).
 
 **3. Decode speed, plain vs MTP (27B)**
 
@@ -222,12 +227,22 @@ that the MTP tokens equal the plain ones:
 ```sh
 SD_EXACT_BENCH=1 SD_EXACT_N=128 target/release/sd-watchdog --cap-gb 17 --margin-gb 0 -- $T --ignored --nocapture --test-threads 1
 SD_EXACT_BENCH=1 SD_EXACT_N=128 SD_EXACT_KV=q8 target/release/sd-watchdog --cap-gb 17 --margin-gb 0 -- $T --ignored --nocapture --test-threads 1   # 8-bit KV
-SD_EXACT_BENCH=1 SD_EXACT_N=128 SD_EXACT_KV=q8 SD_VERIFY_FUSED=1 target/release/sd-watchdog --cap-gb 17 --margin-gb 0 -- $T --ignored --nocapture --test-threads 1   # + fused verify
+SD_EXACT_BENCH=1 SD_EXACT_N=128 SD_EXACT_KV=q8 SD_VERIFY_FUSED=0 target/release/sd-watchdog --cap-gb 17 --margin-gb 0 -- $T --ignored --nocapture --test-threads 1   # compare without fused verify
 ```
 
-The long-context rows use the same harness with a prompt file of chat-templated token ids (whitespace separated):
-`SD_EXACT_PROMPT_FILE=<file> SD_EXACT_MAX_CTX=32768 SD_EXACT_CAP_GB=18` and `--cap-gb 18`; add `SD_EXACT_CTX_DRAFT=7`
-for the context-draft rows. The prompt files themselves are not in the repo.
+The long-context rows use the same harness with a prompt file of chat-templated token ids (whitespace separated).
+The files are in the repo, in `engine/testdata/prompts/` (`summarize_1k`, `summarize_4k`, `summarize_8k`,
+`summarize_12k`, `summarize_32k`, `edit_12k`, `edit_32k`, `.ids`), built from a fixed list of this repo's source files
+by `cargo run --release -p streamdense-tokenizer --example make_prompts` (from `engine/`; rerunning it on a later
+tree gives different ids). The 32K summarize row with 8-bit KV, from `engine/`:
+
+```sh
+SD_EXACT_BENCH=1 SD_EXACT_N=128 SD_EXACT_KV=q8 SD_EXACT_PROMPT_FILE=testdata/prompts/summarize_32k.ids \
+  SD_EXACT_MAX_CTX=32768 SD_EXACT_CAP_GB=18 target/release/sd-watchdog --cap-gb 18 --margin-gb 0 -- $T --ignored --nocapture --test-threads 1
+```
+
+Drop `SD_EXACT_KV=q8` for the bf16 rows, use `edit_32k.ids` / `edit_12k.ids` for the edit rows and add
+`SD_EXACT_CTX_DRAFT=7` for the context-draft rows.
 
 **4. Through the gateway, as a client sees it**
 
@@ -286,7 +301,7 @@ engine aborts itself above it.
 `streamdense config` prints the resolved values and where they came from; command-line flags override the file.
 
 Profiles: `[profile] name = "coding"` (or `streamdense up --profile coding`) applies a named set of defaults under the
-file's explicit values (flags still win). `coding` = 32K context, 8-bit KV, MTP auto + context drafts, fused verify,
+file's explicit values (flags still win). `coding` = 32K context, 8-bit KV, MTP auto + context drafts,
 4 rewind checkpoints (one pinned at the end of the system + tools turn), 18 GB cap (17.5 GB startup estimate),
 thinking off, snapshot files capped at 8 GB, saves of the live chat and of each new system + tools prefix evict old
 files first instead of being skipped by the free-disk floor. See
