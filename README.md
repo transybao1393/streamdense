@@ -13,12 +13,15 @@ over the Anthropic Messages API so coding agents (for example Claude Code) and t
 Qwen3.8-27B, MLX 4-bit, greedy decode on a Mac mini M4 Pro (48 GB), one model process, under `sd-watchdog` (hard RAM cap 16 GB at the
 default 8K context, 18 GB for the 32K rows below).
 
-| Peak RAM | Decode |
+| Peak RAM | Decode (short prompts, 128 tokens, 8-bit KV) |
 |---|---|
-| 14.9 GB plain · 15.4–16.0 GB with MTP (8K context, hard cap 16 GB) | 14.3 tok/s plain · 17.1–25.2 tok/s with MTP (everyday prose to code) · 27.2 tok/s with MTP auto depth + fused verify |
+| 15.4 GB with MTP (hard cap 16 GB) | 14.0 tok/s plain · 17.1 (prose) to 31.7 (code) tok/s with MTP auto · 19.0 to 38.1 tok/s with MTP auto + fused verify (on in the `coding` profile) |
+
+Measured 2026-11-29 with step 3 of [Check the numbers yourself](#check-the-numbers-yourself) on a fresh download of the
+model; MTP output was identical to plain in every run.
 
 - MTP and fused verify are lossless: every policy produces the same tokens as plain greedy decoding. Checked per
-  position on the 27B (2026-11-15): at draft depths 2, 4, 7 and auto, on prose, code, arithmetic and repetitive prompts,
+  position on the 27B (2026-11-15; the default and fused setups re-run 2026-11-29 with the same result): at draft depths 2, 4, 7 and auto, on prose, code, arithmetic and repetitive prompts,
   in four engine setups (default; fused verify matmuls; batched verify attention, once on its short-context path and
   once with its batched two-pass kernels forced on), all 3,008 verified positions had f32 logits bit-identical to
   plain one-token decode, including positions where the top-2 logit gap was 0.04
@@ -26,7 +29,7 @@ default 8K context, 18 GB for the 32K rows below).
 
   | Prompt | Logits bit-identical (4 setups) | MTP acceptance, depth 2 / 4 / 7 / auto |
   |---|---|---|
-  | Prose | 752 / 752 | 0.48 / 0.30 / 0.18 / 0.32 |
+  | Prose | 752 / 752 | 0.48 / 0.30 / 0.18 / 0.30 |
   | Code | 752 / 752 | 1.00 / 0.91 / 0.84 / 0.75 |
   | Arithmetic | 752 / 752 | 0.88 / 0.86 / 0.64 / 0.51 |
   | Repetitive | 752 / 752 | 1.00 / 1.00 / 1.00 / 0.86 |
@@ -164,7 +167,7 @@ Every number above comes from commands you can run. Speeds depend on the Mac (me
 are from a Mac mini M4 Pro 48 GB, and repeated runs vary by up to about 7%. Run one model process at a time, with
 about 22 GB of RAM free (the 27B steps peak at 15.4–16.6 GB).
 
-**1. Attention kernels are bit-identical (no model, about 0.3 GB, a few minutes)**
+**1. Attention kernels are bit-identical (no model, about 0.3 GB, about 10 s after the build)**
 
 ```sh
 cd engine && cargo test --release -p streamdense-model --lib verify_attn_long_bit_identical -- --nocapture
