@@ -10,11 +10,12 @@ over the Anthropic Messages API so coding agents (for example Claude Code) and t
 
 ## Headline numbers
 
-Qwen3.8-27B, MLX 4-bit, greedy decode on a Mac mini M4 Pro (48 GB), one model process, under `sd-watchdog`.
+Qwen3.8-27B, MLX 4-bit, greedy decode on a Mac mini M4 Pro (48 GB), one model process, under `sd-watchdog` (hard RAM cap 16 GB at the
+default 8K context, 18 GB for the 32K rows below).
 
 | Peak RAM | Decode |
 |---|---|
-| 14.9 GB plain · 15.4–16.0 GB with MTP (hard cap 16 GB) | 14.3 tok/s plain · 17.1–25.2 tok/s with MTP (everyday prose to code) · 27.2 tok/s with MTP auto depth + fused verify |
+| 14.9 GB plain · 15.4–16.0 GB with MTP (8K context, hard cap 16 GB) | 14.3 tok/s plain · 17.1–25.2 tok/s with MTP (everyday prose to code) · 27.2 tok/s with MTP auto depth + fused verify |
 
 - MTP and fused verify are lossless: every policy produces the same tokens as plain greedy decoding. Checked per
   position on the 27B (2026-11-15): at draft depths 2, 4, 7 and auto, on prose, code, arithmetic and repetitive prompts,
@@ -73,7 +74,7 @@ Qwen3.8-27B, MLX 4-bit, greedy decode on a Mac mini M4 Pro (48 GB), one model pr
   MTP auto depth uses re-measured attention costs per key (the 8-bit table was 2.4–3x too steep) and weighs each
   acceptance estimate by how much evidence it has, so copy output keeps deep passes and prose gets shallower ones.
   MTP + context drafts (`[gateway] mtp_ctx_draft = 7`, default 0 = off) fills each pass from a suffix match in the
-  context first, then MTP; on prose at 32K it is 8% slower than MTP alone (13.18 vs 14.34 tok/s), so it stays off.
+  context first, then MTP; on prose at 32K it is 8% slower than MTP alone (13.18 vs 14.34 tok/s), so it is off by default (the `coding` profile turns it on, since coding output copies a lot).
 
   What changed: MTP auto depth now counts the attention cost of each verify row at long context, so MTP is faster
   than plain at 32K too (it was slower before); verify attention above 8,192 keys uses a faster split-K kernel (bf16
@@ -92,13 +93,13 @@ Qwen3.8-27B, MLX 4-bit, greedy decode on a Mac mini M4 Pro (48 GB), one model pr
 
   | Prompt | KV | llama.cpp plain | llama.cpp MTP | streamdense plain | streamdense best | Peak RAM, MTP (llama.cpp / ours) |
   |---|---|---|---|---|---|---|
-  | ~12,200 summarize | 16-bit | 8.88 tok/s | 14.27 tok/s | 12.86 tok/s | 16.48 tok/s (MTP) | 17.26 / 16.13 GB |
+  | ~12,200 summarize | 16-bit | 8.88 tok/s | 14.27 tok/s | 12.17 tok/s | 15.77 tok/s (MTP) | 17.26 / 16.14 GB |
   | ~32,560 summarize | 16-bit | 8.43 tok/s | over the cap (18.35 GB at load) | 11.33 tok/s | 14.49 tok/s (MTP) | – / 17.56 GB |
   | ~32,560 summarize | 8-bit | 8.81 tok/s | 9.98 tok/s | 11.34 tok/s | 13.70 tok/s (MTP) | 17.60 / 16.56 GB |
   | ~32,560 edit | 8-bit | 8.98 tok/s | 12.63 tok/s | 11.27 tok/s | 32.32 tok/s (context drafts) | 17.60 / 16.58 GB |
 
-  Plain llama.cpp decodes at about 0.7x our plain speed with the same RAM; its prompt read (72–79 tok/s, 426–455 s
-  at 32K) is about the same as ours, and about 10% slower with MTP on. With MTP on both sides, streamdense is 1.15x
+  Plain llama.cpp decodes at 0.7–0.8x our plain speed with the same RAM; its prompt read (72–79 tok/s, 426–455 s
+  at 32K) is about the same as ours, and about 10% slower with MTP on. With MTP on both sides, streamdense is 1.10x
   faster at 12K and 1.4x (prose) to 2.6x (edit) faster at 32K, using about 1 GB less RAM. llama.cpp's MTP output
   equals its plain output. Its tokenizer gives the same token ids; the two quantizations differ, so greedy outputs
   share the first tokens and then diverge (first difference at token 10 of the 12K prompt).
@@ -108,8 +109,8 @@ Qwen3.8-27B, MLX 4-bit, greedy decode on a Mac mini M4 Pro (48 GB), one model pr
 
 ## Requirements
 
-- A Mac with Apple Silicon (Metal GPU) and enough unified memory for the 16 GB cap plus room for the
-  OS.
+- A Mac with Apple Silicon (Metal GPU) and enough unified memory for the 16 GB cap (18 GB for 32K
+  context) plus room for the OS.
 - Rust (stable; CI pins 1.97.1). Xcode / Swift for the app (macOS 14+).
 - About 15 GB of disk for the 4-bit model.
 
