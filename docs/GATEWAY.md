@@ -95,7 +95,7 @@ table / vocab, snapshot and watcher dirs in the file. Write only what differs fr
 | `kv` | `q8` | 32K KV 1.21 GB instead of 2.15 |
 | `mtp`, `spec_depth` | on, `auto` | |
 | `mtp_ctx_draft` | 7 | MTP + context drafts: tool calls that copy context text |
-| `verify_fused` | true | bit-identical fused matmuls for every 3..8-row check pass (see below) |
+| `verify_fused` | true | bit-identical fused matmuls for every 3..8-row check pass (see below; also the built-in default since 2026-11-29) |
 | `rewind_gb` | 0.62 | 4 rewind checkpoints (0.154 GB each on the 27B) |
 | `gemv` | `mma` | |
 | `startup_cap_gb` | 17.5 | startup estimate limit (`--cap`), under the 18 GB live cap |
@@ -421,13 +421,24 @@ plain 14.17 -> 15.28 tok/s (+7.8%), MTP auto 28.67 -> 29.19 (+1.8%); 8K prompt: 
 22.71 -> 24.46. Peak footprint unchanged (15.33 GB short, 15.66 GB at 8K). The 12 GB mode keeps `[forheader] fused`.
 `qwen serve`: `--no-decode-fused`. Engine env `SD_DECODE_FUSED=0|1` forces it (tests, A/B).
 
+### Fused verify in the full mode (2026-11-29, default on)
+
+`[gateway] verify_fused = true` (default; `false` or `--no-verify-fused` = the old verify kernels, `--verify-fused`
+forces it on): MTP / context-draft check passes of 3..8 rows run the fused K-row matmuls (verify_fused_q4.metal).
+Output bit-identical: real 27B (`mtp_exact_27b`, 4 prompts x depths 2 / 4 / 7 / auto), every verify row's f32 logits
+and hidden row equal the plain decode row at 47 / 47 positions, with it on and with `SD_VERIFY_FUSED=0`. Speed (q8 KV,
+N 128, 3 alternating rounds, MTP auto context-aware, tokens equal plain in all 48 rows): prose 17.55 -> 19.27 tok/s,
+code 32.24 -> 38.41, arith 28.31 -> 34.24, repeat 38.34 -> 46.99; plain decode unchanged (15.4-15.6). Peak footprint
+unchanged (15.33 GB). The 12 GB mode keeps `[forheader] verify_fused` (default off). `qwen serve`: `--no-verify-fused`.
+Engine env `SD_VERIFY_FUSED=0|1` forces it (tests, A/B).
+
 ### Context drafts, fused verify, history index (2026-11-03, default off)
 
 - `[forheader] ctx_draft = true` (or `--ctx-draft`): drafts from text already in the context (+ `[gateway] draft_table`),
   one exact check pass per block; output identical (27B: 111/111 prompts). Repeat-heavy prompts 19.3 -> 35.1 tok/s;
   everyday prompts unchanged. `--ctx-draft-dry` keeps its RAM (same K) and decodes plainly, for A/B.
 - `[gateway] verify_fused` / `[forheader] verify_fused` (or `--verify-fused`): fused matmuls for check passes of 3..8
-  rows; bit-identical. Full mode MTP auto 24.4 -> 27.2 tok/s; 12 GB repeat-heavy 35.1 -> 38.4 tok/s.
+  rows; bit-identical (full mode default on since 2026-11-29, see above; the 12 GB mode default stays off). Full mode MTP auto 24.4 -> 27.2 tok/s; 12 GB repeat-heavy 35.1 -> 38.4 tok/s.
 - `[history]` (`enabled`, `dir`, `budget_mb` 32, `project`, `sessions`; or `--history --history-dir D --history-project P`):
   a history index (`streamdense index build --project DIR --dir D`) as a third draft source of the 12 GB context
   drafts. Its RAM is in the 12 GB plan (K 10,664 -> 10,600). Not used by the full mode.

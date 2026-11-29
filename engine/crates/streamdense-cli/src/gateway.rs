@@ -15,8 +15,8 @@
 //! set sized from [forheader] cap_gb by formula, global score file [forheader] t1; recorder and answer library off; snapshots on (format 2). Fast prompt read + fused decode on by default ([forheader] fast / fused,
 //! --no-fast / --no-fused). Context drafts ([forheader] ctx_draft, default off; --ctx-draft / --no-ctx-draft): drafts from the context +
 //! the [gateway] draft_table, checked in one pass (engine ctx_draft.rs); --ctx-draft-dry keeps its RAM (same K) but decodes plainly (A/B).
-//! Fused verify matmuls ([gateway] / [forheader] verify_fused, default off; --verify-fused / --no-verify-fused): bit-identical,
-//! faster verify passes of 3..8 rows. Fused decode in the full mode ([gateway] decode_fused, default on; --decode-fused /
+//! Fused verify matmuls ([gateway] verify_fused, default on; [forheader] verify_fused for the 12 GB mode, default off;
+//! --verify-fused / --no-verify-fused): bit-identical, faster verify passes of 3..8 rows. Fused decode in the full mode ([gateway] decode_fused, default on; --decode-fused /
 //! --no-decode-fused): bit-identical, ~8% faster plain decode on the 27B. History index ([history], default off; --history / --no-history, --history-dir,
 //! --history-project): a third draft source of the 12 GB context drafts (streamdense-core history_index.rs); the
 //! updater thread (background QoS) re-scans the project dir at start, gets every finished reply, pauses during feeds.
@@ -193,7 +193,7 @@ pub fn main(a: &Args) {
     }
     // the draft table also feeds the 12 GB mode's context drafts
     let fh_ctx = fh_on && fhc.ctx_draft && !opt.mtp;
-    // fused verify matmuls: flag > [forheader] verify_fused (12 GB mode) / [gateway] verify_fused
+    // fused verify matmuls: flag > [forheader] verify_fused (12 GB mode, default off) / [gateway] verify_fused (default on)
     opt.verify_fused = if fh_on { fhc.verify_fused } else { conf.cfg.gateway.verify_fused };
     if a.has("--verify-fused") { opt.verify_fused = true; }
     if a.has("--no-verify-fused") { opt.verify_fused = false; }

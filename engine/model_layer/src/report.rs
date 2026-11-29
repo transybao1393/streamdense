@@ -195,7 +195,7 @@ fn optimizations(engine: EngineKind, dir: &Path, root: &Value, q: Option<&QwenCo
             Main => on("QwenEngine::generate(.., pipe = true); this layer's run uses feed_stream, as qwen serve does"),
             DenseEngine => on("DecodeMode::Pipelined (default)"),
         }),
-        ("verify_fused", &[Main], off("QwenOptions.verify_fused; streamdense.toml: default OFF until the 27B check")),
+        ("verify_fused", &[Main], on("QwenOptions.verify_fused default on (2026-11-29; [gateway] verify_fused, 12 GB mode [forheader] verify_fused)")),
         ("verify mixers", &[Main], off("QwenOptions.verify_mixers; default off, needs a 27B check")),
         ("ctx_draft", &[Main], off("[forheader] ctx_draft, 12 GB mode; default OFF until the 27B test")),
         ("ffn select", &[Main], off("QwenOptions.ffn_select, test hook; default off")),
@@ -370,7 +370,7 @@ mod tests {
         assert_eq!(state(&r, "forheader score file"), "needs per-model file no_such.sdt1, missing");
         assert!(state(&r, "DFlash drafter").contains("dflash.json"));
         assert!(state(&r, "MTP draft head").starts_with("needs per-model file"));
-        assert_eq!(state(&r, "verify_fused"), "off by default until tested");
+        assert_eq!(state(&r, "verify_fused"), "available");
         assert_eq!(state(&r, "ctx_draft"), "off by default until tested");
         std::fs::remove_dir_all(&d).unwrap();
     }

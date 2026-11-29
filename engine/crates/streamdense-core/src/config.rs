@@ -46,7 +46,8 @@ pub struct Gateway {
     /// learning draft table directory for spec_depth = "auto" (gateway --draft-table; "~/" = home; "" = off)
     pub draft_table: String,
     /// fused K-row verify matmuls (engine `QwenOptions.verify_fused`, verify_fused_q4.metal): bit-identical, faster
-    /// verify passes of 3..=8 rows. Default OFF until the 27B check passes; gateway --verify-fused / --no-verify-fused.
+    /// verify passes of 3..=8 rows. Default ON (2026-11-29, 27B MTP verify rows bit-identical); false or gateway
+    /// --no-verify-fused = the old verify kernels. The 12 GB mode reads `[forheader] verify_fused` instead.
     pub verify_fused: bool,
     /// fused decode in the full mode (engine `QwenOptions.decode_fused`: MmaD GEMV twins + encode-ahead): bit-identical
     /// output, 27B plain decode ~8% faster per token. Default ON (2026-11-29); false or gateway --no-decode-fused = the
@@ -98,7 +99,7 @@ pub struct Gateway {
 impl Default for Gateway {
     fn default() -> Self {
         Gateway { model: "models/qwen38_27b_mlx4".into(), port: 8898, max_ctx: 8192, kv: "auto".into(), mtp: true, spec_depth: SpecDepth::N(1), gemv: "mma".into(),
-                  draft_vocab: String::new(), draft_table: String::new(), verify_fused: false, decode_fused: true, drafter: String::new(), dflash2: String::new(),
+                  draft_vocab: String::new(), draft_table: String::new(), verify_fused: true, decode_fused: true, drafter: String::new(), dflash2: String::new(),
                   mtp_ctx_draft: 0, rewind_gb: 0.62, startup_cap_gb: 17.0, think: false,
                   cut_tool_call: "tool_use".into(), ckpt_reply_start: false, ckpt_system: false }
     }
@@ -754,7 +755,9 @@ mod tests {
         assert_eq!((d.enabled, d.dir.as_str(), d.budget_mb, d.project.as_str()), (false, "~/.streamdense/history_index", 32.0, ""));
         let t = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../streamdense.toml")).unwrap();
         let c = parse_str(&t).unwrap();
-        assert!(!c.history.enabled && !c.gateway.verify_fused && !c.forheader.verify_fused, "the repo file keeps history / verify_fused off");
+        assert!(!c.history.enabled && !c.forheader.verify_fused, "the repo file keeps history / [forheader] verify_fused off");
+        assert!(c.gateway.verify_fused, "the repo file keeps [gateway] verify_fused on (default)");
+        assert!(!parse_str("[gateway]\nverify_fused = false\n").unwrap().gateway.verify_fused);
         let h = parse_str("[history]\nenabled = true\ndir = \"/tmp/x\"\nbudget_mb = 4\nproject = \"/p\"\n").unwrap().history;
         assert!(h.enabled && h.budget_mb == 4.0 && h.project == "/p");
         assert!(parse_str("[history]\nbudget_mb = 0.1\n").unwrap_err().contains("budget_mb"));
@@ -836,7 +839,7 @@ mod tests {
         assert_eq!((c.gateway.max_ctx, c.gateway.model.as_str(), c.gateway.kv.as_str(), c.snapshots.max_disk_gb, c.snapshots.min_free_disk_gb), (16384, "/m", "q8", 4.0, 12.0));
         assert_eq!(ap.overridden, vec!["gateway.max_ctx".to_string(), "snapshots.max_disk_gb".to_string()]);
         assert!(!ap.set.iter().any(|(k, _)| k == "gateway.max_ctx"));
-        // a file value equal to the built-in default still wins over the profile
+        // a file value wins over the profile, also one equal to the built-in default (kv = "auto")
         let (c, _) = parse_str_profile("[gateway]\nverify_fused = false\nkv = \"auto\"\n", Some("coding")).unwrap();
         assert!(!c.gateway.verify_fused);
         assert_eq!(c.gateway.kv, "auto");

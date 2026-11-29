@@ -130,7 +130,8 @@ pub struct QwenOptions {
     /// and no read mask run `vf_gemv` / `vf_swiglu` (bit-identical to the Mma / MmaD kernels; synthetic 27B K = 8
     /// matmul pass 122.4 -> 94.0 ms). K <= 2, read-masked passes and the compact CDown keep today's kernels. Adds the
     /// `vf_xprep` scratch (~0.6 MB on the 27B). The planner's cost table is unchanged (`SpecCost::verify_fused` exists
-    /// but is not applied: it over-drafted on the 27B). Default off.
+    /// but is not applied: it over-drafted on the 27B). Default ON (2026-11-29: 27B MTP verify rows bit-identical, MTP
+    /// auto q8 15.73 -> 18.69 tok/s on prose); `SD_VERIFY_FUSED=1|0` forces it at open (A/B and test runs).
     pub verify_fused: bool,
     /// K-row verify mixers (verify_mixers.metal, 2026-11-03), bit-identical per row to today's kernels: bf16-KV sdpa
     /// rows of every pass of <= 8 rows run va_sdpa_p1 / p3 / p2 instead of attn_sdpa_vec_b16 (synthetic 27B, one
@@ -179,7 +180,7 @@ impl Default for QwenOptions {
                       draft_vocab: None, spec_auto: false, spec_cost: Default::default(), draft_table: None,
                       draft_table_bytes: crate::spec_deep::DRAFT_TABLE_BYTES, activity: true, activity_batch: false, live_cap: 0, read_mask: false, ffn_select: false,
                       ffn_compact: None, ffn_stream_tokens: 0, ffn_stream_slots: 2, ffn_stream_host: false, ffn_stream_fast: false,
-                      decode_fused: true, ctx_draft: 0, mtp_ctx_draft: 0, verify_fused: false, verify_mixers: false, history_bytes: 0, gate_hold: false, ffn_x_capture: false,
+                      decode_fused: true, ctx_draft: 0, mtp_ctx_draft: 0, verify_fused: true, verify_mixers: false, history_bytes: 0, gate_hold: false, ffn_x_capture: false,
                       dflash: None, dflash_log_taps: false, dflash2: None, seqs: 1, rewind_bytes: 0 }
     }
 }

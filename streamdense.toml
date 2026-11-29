@@ -24,7 +24,7 @@ spec_depth = "auto" # MTP drafts verified per pass: 1 = draft 1 / verify 2; 2..7
 gemv    = "mma"    # matmul family of decode / verify: "mma" (gemv_mma_q4.metal, default) or "old" (gemv_q4_bf16.metal, bit-exact vs MLX)
 draft_vocab = "models/qwen38_27b_mlx4/draft_vocab.keep"   # pruned MTP draft head (streamdense vocab keep); "" / absent = off. Output unchanged
 draft_table = "~/.streamdense/draft_table"   # learning draft table for spec_depth = "auto" (on by default)
-# verify_fused = false   # fused verify matmuls (bit-identical, faster verify of 3..8 rows); default OFF; or --verify-fused
+# verify_fused = true    # fused verify matmuls (bit-identical, faster verify of 3..8 rows); default ON; false or --no-verify-fused = old kernels (12 GB mode: [forheader] verify_fused)
 # decode_fused = true    # fused decode (MmaD matmul twins + encode-ahead; bit-identical, 27B plain decode ~8% faster); default ON; false or --no-decode-fused = old loop (12 GB mode: [forheader] fused)
 # drafter = ""          # DFlash block drafter dir (kit export_engine.py output); "" = off. Replaces MTP, snapshots off; or --drafter DIR
 # dflash2 = ""          # DFlash2 drafter dir (models/dflash2_27b_q4); "" = off (experimental). Replaces MTP, snapshots off; or --dflash2 DIR / --no-dflash2. Budget must fit [ram] cap_gb; refused with drafter or the 12 GB mode
