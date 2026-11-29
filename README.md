@@ -157,6 +157,58 @@ claude --bare
 
 Options, snapshots and the request log are described in [docs/GATEWAY.md](docs/GATEWAY.md).
 
+## Check the numbers yourself
+
+Every number above comes from commands you can run. Speeds depend on the Mac (memory bandwidth); the table numbers
+are from a Mac mini M4 Pro 48 GB, and repeated runs vary by up to about 7%. Run one model process at a time, with
+about 22 GB of RAM free (the 27B steps peak at 15.4–16.6 GB).
+
+**1. Attention kernels are bit-identical (no model, about 0.3 GB, a few minutes)**
+
+```sh
+cd engine && cargo test --release -p streamdense-model --lib verify_attn_long_bit_identical -- --nocapture
+```
+
+**2. MTP output is identical to plain greedy decoding (27B, about 1 minute per run)**
+
+Each run compares the f32 logits of every MTP-verified position, bit for bit, with plain one-token decode, at draft
+depths 2, 4, 7 and auto, on the four built-in prompts (prose, code, arithmetic, repetitive):
+
+```sh
+cd engine
+cargo build --release
+T=$(cargo test --release -p streamdense-model --test mtp_exact_27b --no-run 2>&1 | grep -o 'target/release/deps/mtp_exact_27b-[0-9a-f]*' | head -1)
+target/release/sd-watchdog --cap-gb 17 --margin-gb 0 -- $T --ignored --nocapture --test-threads 1
+SD_VERIFY_FUSED=1 target/release/sd-watchdog --cap-gb 17 --margin-gb 0 -- $T --ignored --nocapture --test-threads 1   # fused verify
+```
+
+The table at the end counts bit-identical positions per prompt and depth; any mismatch fails the test.
+
+**3. Decode speed, plain vs MTP (27B)**
+
+Same harness in speed mode: plain greedy, then MTP auto, token ids only, with decode tok/s, acceptance and a check
+that the MTP tokens equal the plain ones:
+
+```sh
+SD_EXACT_BENCH=1 SD_EXACT_N=128 target/release/sd-watchdog --cap-gb 17 --margin-gb 0 -- $T --ignored --nocapture --test-threads 1
+SD_EXACT_BENCH=1 SD_EXACT_N=128 SD_EXACT_KV=q8 target/release/sd-watchdog --cap-gb 17 --margin-gb 0 -- $T --ignored --nocapture --test-threads 1   # 8-bit KV
+```
+
+The long-context rows use the same harness with a prompt file of chat-templated token ids (whitespace separated):
+`SD_EXACT_PROMPT_FILE=<file> SD_EXACT_MAX_CTX=32768 SD_EXACT_CAP_GB=18` and `--cap-gb 18`; add `SD_EXACT_CTX_DRAFT=7`
+for the context-draft rows. The prompt files themselves are not in the repo.
+
+**4. Through the gateway, as a client sees it**
+
+Start the gateway (see [Run](#run)), send one request, and read the timing from the request log:
+
+```sh
+curl -sN http://127.0.0.1:8898/v1/messages -H 'content-type: application/json' -d '{"model": "qwen38-27b",
+  "max_tokens": 256, "stream": true, "messages": [{"role": "user",
+  "content": "Write a Rust function that checks whether a string is a palindrome."}]}'
+tail -1 /tmp/gw.jsonl    # ttft_s (first token), decode_tok_s, n_prompt, spec (MTP passes / acceptance)
+```
+
 ## Supported models
 
 The gateway above (MTP speculative decoding) is built for Qwen3.8-27B. Other dense models run through
