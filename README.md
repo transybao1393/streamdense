@@ -4,7 +4,14 @@ Rust + Metal + Swift inference engine for dense models on Apple Silicon. It runs
 under a hard RAM cap, with MTP speculative decoding whose output is identical to plain greedy decoding, and serves it
 over the Anthropic Messages API so coding agents (for example Claude Code) and the bundled SwiftUI app can use it locally.
 
-<p align="center"><img src="docs/dataflow.svg" alt="System overview (animated): coding agents such as Claude Code, or the SwiftUI app, send requests to streamdense gateway (Anthropic Messages API on 127.0.0.1:8898, KV prefix reuse and snapshots); the engine runs Qwen3.8-27B 4-bit on the Metal GPU with MTP speculative decoding; weights come from the SSD into RAM under the sd-watchdog hard cap of 16 GB, either the full model or the 12 GB mode (compact FFN chosen per prompt); tokens stream back to the client" width="100%"></p>
+In short (Mac mini M4 Pro 48 GB, the only Mac it has been measured on): the engine uses at most 15.4 GB of RAM at short
+context and 16.6 GB at 32K. MTP decode is about 1.1x faster than plain on prose and 2.1x on code (1.2x and 2.5x with
+fused verify), with output identical to plain. Prompt reading is the weak spot: about 72–80 tok/s, so a cold 32K prompt takes about 7.5 minutes. A 24 GB Mac
+should fit but is untested; a 16 GB Mac does not fit. Against mlx-lm on the same weights, our plain decode is
+within about 2% on short prompts and level at 8K; MTP makes us about 1.05x faster on prose and 2.0x on code (1.25x and
+2.5x with fused verify).
+
+<p align="center"><img src="docs/dataflow.svg" alt="System overview (animated): coding agents such as Claude Code, or the SwiftUI app, send requests to streamdense gateway (Anthropic Messages API on 127.0.0.1:8898, KV prefix reuse and snapshots); the engine runs Qwen3.8-27B 4-bit on the Metal GPU with MTP speculative decoding; weights come from the SSD into RAM under the sd-watchdog hard cap of 16 GB, either the full model or the experimental 12 GB mode (compact FFN chosen per prompt; not lossless, not measured here); tokens stream back to the client" width="100%"></p>
 
 <p align="center"><img src="docs/assets/demo.gif" alt="Terminal-style recording of Qwen3.8-27B (MLX 4-bit + MTP) on a Mac mini M4 Pro 48 GB streaming a Rust palindrome function through the streamdense gateway, with a live tokens-per-second counter; final stats 23.7 tok/s decode, 164 tokens, first token 0.66 s (recorded on an earlier build)" width="100%"></p>
 <p align="center"><sub>Demo recorded through the gateway on an earlier build; current numbers are below.</sub></p>
@@ -16,10 +23,10 @@ default 8K context, 18 GB for the 32K rows below).
 
 | Peak RAM | Decode (short prompts, 128 tokens, 8-bit KV) |
 |---|---|
-| 15.4 GB with MTP (hard cap 16 GB) | 14.0 tok/s plain · 17.1 (prose) to 31.7 (code) tok/s with MTP auto · 19.0 to 38.1 tok/s with MTP auto + fused verify (on in the `coding` profile) |
+| 15.3 GB with MTP (hard cap 16 GB) | 14.7 tok/s plain · 15.7 (prose) to 30.3 (code) tok/s with MTP auto · 18.7 to 37.9 tok/s with MTP auto + fused verify (on in the `coding` profile) |
 
 Measured 2026-11-29 with step 3 of [Check the numbers yourself](#check-the-numbers-yourself) on a fresh download of the
-model; MTP output was identical to plain in every run.
+model, mean of 3 rounds; MTP output was identical to plain in every run.
 
 - MTP and fused verify are lossless: every policy produces the same tokens as plain greedy decoding. Checked per
   position on the 27B (2026-11-15; the default and fused setups re-run 2026-11-29 with the same result): at draft depths 2, 4, 7 and auto, on prose, code, arithmetic and repetitive prompts,
@@ -107,7 +114,25 @@ model; MTP output was identical to plain in every run.
   faster at 12K and 1.4x (prose) to 2.0x (edit) faster at 32K (2.6x on the edit with context drafts), using about 1 GB less RAM. llama.cpp's MTP output
   equals its plain output. Its tokenizer gives the same token ids; the two quantizations differ, so greedy outputs
   share the first tokens and then diverge (first difference at token 10 of the 12K prompt).
-- Prompt reading (prefill) runs at about 72–80 tok/s cold (72 at 32K, about 79 at 12K). With KV prefix reuse, follow-up turns of a Claude Code
+
+  mlx-lm (0.32.2, mlx 0.32.4) runs the exact same MLX 4-bit weights, so it is the fairest baseline (2026-11-29, greedy,
+  same machine; mlx-lm has no MTP for this model). Mean of 3 rounds, alternating which engine ran first; peak RAM is the
+  process footprint measured by `sd-watchdog` for both:
+
+  | Prompt | mlx-lm plain | streamdense plain | streamdense MTP auto (+ fused verify) | Prompt read (mlx-lm / ours) | Peak RAM (mlx-lm / ours) |
+  |---|---|---|---|---|---|
+  | Short, prose | 14.97 tok/s | 14.80 tok/s | 15.73 (18.69) tok/s | – | 15.93 / 15.33 GB |
+  | Short, code | 15.02 tok/s | 14.32 tok/s | 30.29 (37.89) tok/s | – | 15.93 / 15.33 GB |
+  | ~8,160 summarize (64 tokens) | 14.68 tok/s | 14.83 tok/s | 23.62 tok/s | 96.2 / 91.8 tok/s | 17.81 / 15.66 GB |
+
+  The machine was noisier in this session (per-round means: mlx-lm 14.6–15.7, ours 14.1–15.5 tok/s). Our plain decode is
+  within about 2% of mlx-lm on short prompts and level at 8K (it was 10% behind before fused decode and a faster FFN
+  down-projection kernel, both bit-identical); mlx-lm's prompt read is about 5% faster. Its default settings did not
+  fit the 8K prompt under an 18 GB cap (stopped at 18.03 GB); it fit only with `prefill_step_size=512` and a 512 MB
+  buffer cache limit, still using about 2 GB more than ours. Our gain over mlx-lm comes from MTP: about 1.05x on prose,
+  1.6x on the 8K summary and 2.0x on code, and 1.25x / 2.5x with fused verify.
+- Prompt reading (prefill) is the weak spot: about 72–80 tok/s cold (72 at 32K, about 79 at 12K), so the first read of
+  a 32K prompt takes about 7.5 minutes. With KV prefix reuse, follow-up turns of a Claude Code
   session start in 0.4–1.5 s, and a new session that restores a snapshot of the shared system prompt starts in 0.66 s.
 - Decode is memory-bandwidth bound: a full-model pass reads about 15 GB of weights, two thirds of it FFN.
 
@@ -164,9 +189,9 @@ Options, snapshots and the request log are described in [docs/GATEWAY.md](docs/G
 
 ## Check the numbers yourself
 
-Every number above comes from commands you can run. Speeds depend on the Mac (memory bandwidth); the table numbers
-are from a Mac mini M4 Pro 48 GB, and repeated runs vary by up to about 7%. Run one model process at a time, with
-about 22 GB of RAM free (the 27B steps peak at 15.4–16.6 GB).
+The numbers above come from the commands below (the long-context prompt files are not in the repo yet, see step 3). Speeds depend on the Mac (memory bandwidth); the table numbers
+are from a Mac mini M4 Pro 48 GB, and repeated runs vary by up to about 7%. Run one model process at a time; the 27B steps
+peak at 15.4–16.6 GB, so leave that much free plus room for the OS (we kept 22 GB free on the 48 GB Mac).
 
 **1. Attention kernels are bit-identical (no model, about 0.3 GB, about 10 s after the build)**
 
@@ -197,6 +222,7 @@ that the MTP tokens equal the plain ones:
 ```sh
 SD_EXACT_BENCH=1 SD_EXACT_N=128 target/release/sd-watchdog --cap-gb 17 --margin-gb 0 -- $T --ignored --nocapture --test-threads 1
 SD_EXACT_BENCH=1 SD_EXACT_N=128 SD_EXACT_KV=q8 target/release/sd-watchdog --cap-gb 17 --margin-gb 0 -- $T --ignored --nocapture --test-threads 1   # 8-bit KV
+SD_EXACT_BENCH=1 SD_EXACT_N=128 SD_EXACT_KV=q8 SD_VERIFY_FUSED=1 target/release/sd-watchdog --cap-gb 17 --margin-gb 0 -- $T --ignored --nocapture --test-threads 1   # + fused verify
 ```
 
 The long-context rows use the same harness with a prompt file of chat-templated token ids (whitespace separated):
