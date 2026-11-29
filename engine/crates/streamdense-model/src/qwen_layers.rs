@@ -390,7 +390,13 @@ pub(crate) fn gemv(e: &Enc, imp: GemvImpl, m: &Q4b, k: usize, mode: u32, x: usiz
         GemvImpl::Old => gemv_enc(e, gemv_name(k, mode), gemv_d(k), m, x, out),
         GemvImpl::Mma | GemvImpl::MmaD if mma_use_twin(m.cols, false, k) => {
             let nt = mma_twin_nt(m.cols, false, k, MMA_SK, 512);
-            if imp == GemvImpl::MmaD && mmad_t4(m.cols, false, k) {
+            if imp == GemvImpl::MmaD && mmad_stream(m.cols, k) {
+                e.tgmem(0, mmad_stream_tmem(m.cols));
+                e.pso(mma_tab().s_gemv[mode as usize])
+                    .b(0, m.w.off).b(1, m.s.off).b(2, m.b.off).b(3, x)
+                    .b(4, out).u(5, m.rows as u32).u(6, m.cols as u32).b(7, out).b(8, out)
+                    .groups((m.rows.div_ceil(MMAD_STREAM_ROWS), 1), 64);
+            } else if imp == GemvImpl::MmaD && mmad_t4(m.cols, false, k) {
                 let nt = mmad_t4_nt(m.cols, false);
                 e.tgmem(0, mmad_t4_tmem(nt, false));
                 e.pso(mma_tab().t4_gemv[mode as usize])
@@ -670,7 +676,8 @@ pub fn mma_use_twin(cols: usize, swiglu: bool, k: usize) -> bool {
 }
 
 struct MmaTab { twin_gemv: [[&'static str; 4]; 9], twin_swiglu: [&'static str; 9], gemv: [&'static str; 4], swiglu: &'static str,
-                twind_gemv: [[&'static str; 4]; 9], twind_swiglu: [&'static str; 9], t4_gemv: [&'static str; 4], t4_swiglu: &'static str }
+                twind_gemv: [[&'static str; 4]; 9], twind_swiglu: [&'static str; 9], t4_gemv: [&'static str; 4], t4_swiglu: &'static str,
+                s_gemv: [&'static str; 4] }
 fn mma_tab() -> &'static MmaTab {
     static T: std::sync::OnceLock<MmaTab> = std::sync::OnceLock::new();
     T.get_or_init(|| {
@@ -686,8 +693,10 @@ fn mma_tab() -> &'static MmaTab {
         for m in [0u32, 2, 3] { gemv[m as usize] = leak(mma_gemv_kernel(MMA_NB_GEMV, MMA_SK, m)); }
         let mut t4_gemv = [""; 4];
         for m in [0usize, 2, 3] { t4_gemv[m] = leak(format!("qm_gemvtd_k1_t4_s{}_m{}", MMA_SK, m)); }
+        let mut s_gemv = [""; 4];
+        for m in [0usize, 2, 3] { s_gemv[m] = leak(format!("qm_gemvs_k1_s{}_m{}", MMA_SK, m)); }
         MmaTab { twin_gemv, twin_swiglu, gemv, swiglu: leak(mma_swiglu_kernel(MMA_NB_SWIGLU, MMA_SK)), twind_gemv, twind_swiglu, t4_gemv,
-                 t4_swiglu: leak(format!("qm_swiglutd_k1_t4_s{}", MMA_SK)) }
+                 t4_swiglu: leak(format!("qm_swiglutd_k1_t4_s{}", MMA_SK)), s_gemv }
     })
 }
 /// Kernels `GemvImpl::Mma` dispatches (part of `qwen_pipelines`).
@@ -697,11 +706,25 @@ pub fn mma_pipelines() -> Vec<&'static str> {
     for k in 1..=MMA_TWIN_K_MAX { v.extend_from_slice(&[t.twin_gemv[k][0], t.twin_gemv[k][2], t.twin_gemv[k][3], t.twin_swiglu[k]]); }
     for k in 1..=MMA_TWIN_K_MAX { v.extend_from_slice(&[t.twind_gemv[k][0], t.twind_gemv[k][2], t.twind_gemv[k][3], t.twind_swiglu[k]]); }
     v.extend_from_slice(&[t.t4_gemv[0], t.t4_gemv[2], t.t4_gemv[3], t.t4_swiglu]);
+    v.extend_from_slice(&[t.s_gemv[0], t.s_gemv[2], t.s_gemv[3]]);
     v
+}
+/// `GemvImpl::MmaD` K = 1 gemv with cols > 8192 (ffn.down): the streaming twin `qm_gemvs_k1_s8_m*` (a simdgroup owns 2
+/// rows for the whole row, terms in threadgroup memory, slice sums as the twins: bit-identical), 4 rows per 64-thread
+/// group. ffn.down 5120 x 17408: 214 vs 221 us for the RT = 4 twin (mlx 213). SD_DOWN_OLD=1 keeps the RT = 4 twin (A/B).
+pub fn mmad_stream(cols: usize, k: usize) -> bool { k == 1 && cols > 8192 && mmad_stream_tmem(cols) <= 32768 && !down_old() }
+/// Output rows per threadgroup of `qm_gemvs` (2 simdgroups x 2 rows).
+pub const MMAD_STREAM_ROWS: usize = 4;
+/// Dynamic threadgroup bytes of a `qm_gemvs` dispatch: one term per (row, 64-group) of the group's 4 rows.
+pub fn mmad_stream_tmem(cols: usize) -> usize { (MMAD_STREAM_ROWS * (cols / 64) * 4).div_ceil(16) * 16 }
+fn down_old() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("SD_DOWN_OLD").is_ok_and(|v| v == "1"))
 }
 /// `GemvImpl::MmaD` K = 1 rule (decode_bench sweep, 27B): the RT = 4 twin (`qm_gemvtd_k1_t4_*` / `qm_swiglutd_k1_t4`,
 /// 4 output rows per threadgroup, one chunk) for swiglu and for gemv with cols > 8192 (ffn.down 200 -> 219 GB/s,
-/// gate+up 232 -> 240); RT = 8 elsewhere (equal there). Rows per group are not part of the result.
+/// gate+up 232 -> 240); RT = 8 elsewhere (equal there). Rows per group are not part of the result. Gemv with cols > 8192
+/// now takes `mmad_stream` first (the t4 gemv stays for SD_DOWN_OLD=1).
 pub fn mmad_t4(cols: usize, swiglu: bool, k: usize) -> bool { k == 1 && (swiglu || cols > 8192) && mmad_t4_nt(cols, swiglu) <= 1024 }
 /// Threads of a t4 dispatch: one chunk, NP = 1 (gemv) / 2 (swiglu) row passes x G groups, at least the NR x SK reducers.
 pub fn mmad_t4_nt(cols: usize, swiglu: bool) -> usize {

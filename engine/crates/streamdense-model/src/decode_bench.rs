@@ -655,10 +655,12 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
 }
 
 /// Per-shape kernel shootout among the bit-identical Mma-family choices for K = 1 (SK = 8): the scalar twin (static
-/// 16 KB T), the twin on dynamic T (MmaD), and the simdgroup-matrix kernels qm_gemv / qm_swiglu NB = 1, 2. Each
+/// 16 KB T), the twin on dynamic T (MmaD), the simdgroup-matrix kernels qm_gemv / qm_swiglu NB = 1, 2, the RT = 4 twin
+/// and the streaming twin qm_gemvs (gemv shapes). Each
 /// shape: 32 dispatches alternating 2 weight copies, median of `iters` command buffers, GB/s.
 pub fn shootout(s: &mut Synth, iters: usize) -> Result<(), String> {
-    use crate::qwen_layers::{mma_gemv_enc, mma_swiglu_enc, mma_twin_gemv_enc, mma_twin_nt, mma_twin_swiglu_enc, mma_twin_tmem};
+    use crate::qwen_layers::{mma_gemv_enc, mma_swiglu_enc, mma_twin_gemv_enc, mma_twin_nt, mma_twin_swiglu_enc, mma_twin_tmem, mmad_stream_tmem,
+                             mmad_t4_nt, mmad_t4_tmem, MMAD_STREAM_ROWS};
     for nb in [1usize, 2] {
         for m in [0u32, 2, 3] { s.gpu.pipeline(&format!("qm_gemv_n{}_s8_m{}", nb, m))?; }
         s.gpu.pipeline(&format!("qm_swiglu_n{}_s8", nb))?;
@@ -696,8 +698,19 @@ pub fn shootout(s: &mut Synth, iters: usize) -> Result<(), String> {
         let r1 = tm(&|e, i| { e.tgmem(0, mma_twin_tmem(nt, false, 1, 8)); mma_twin_gemv_enc(e, &format!("qm_gemvtd_k1_s8_m{}", mode), nt, &ms[i], x, io.logits) })?;
         let r2 = tm(&|e, i| mma_gemv_enc(e, &format!("qm_gemv_n1_s8_m{}", mode), 1, 8, &ms[i], 1, x, io.logits))?;
         let r3 = tm(&|e, i| mma_gemv_enc(e, &format!("qm_gemv_n2_s8_m{}", mode), 2, 8, &ms[i], 1, x, io.logits))?;
+        let r4 = tm(&|e, i| {
+            let m = &ms[i];
+            e.tgmem(0, mmad_stream_tmem(m.cols)).pso(&format!("qm_gemvs_k1_s8_m{}", mode)).b(0, m.w.off).b(1, m.s.off).b(2, m.b.off).b(3, x)
+                .b(4, io.logits).u(5, m.rows as u32).u(6, m.cols as u32).b(7, io.logits).b(8, io.logits).groups((m.rows.div_ceil(MMAD_STREAM_ROWS), 1), 64);
+        })?;
+        let r5 = tm(&|e, i| {
+            let (m, nt) = (&ms[i], mmad_t4_nt(ms[i].cols, false));
+            e.tgmem(0, mmad_t4_tmem(nt, false)).pso(&format!("qm_gemvtd_k1_t4_s8_m{}", mode)).b(0, m.w.off).b(1, m.s.off).b(2, m.b.off).b(3, x)
+                .b(4, io.logits).u(5, m.rows as u32).u(6, m.cols as u32).b(7, io.logits).b(8, io.logits).groups((m.rows.div_ceil(4), 1), nt);
+        })?;
         let g = |t: f64| format!("{:.3} ({:.0})", t, b / t / 1e6);
-        println!("{:<14} {:>5}x{:<5} twin {} | twin-dyn {} | mma n1 {} | mma n2 {}", nm, ms[0].rows, ms[0].cols, g(r0), g(r1), g(r2), g(r3));
+        println!("{:<14} {:>5}x{:<5} twin {} | twin-dyn {} | mma n1 {} | mma n2 {} | t4 {} | stream {}", nm, ms[0].rows, ms[0].cols, g(r0), g(r1), g(r2), g(r3),
+                 g(r5), g(r4));
     }
     let (g0, g1) = (&ff[0], &ff[1]);
     let b = 2.0 * (g0.gate.rows * g0.gate.cols / 2 + 2 * g0.gate.rows * g0.gate.cols / 32) as f64;

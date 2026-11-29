@@ -421,6 +421,94 @@ QMTD_K(1, 4, 8, "") QMTD_K(2, 4, 8, "") QMTD_K(3, 4, 8, "") QMTD_K(4, 4, 8, "")
 // for gemv, 2 G for swiglu). The engine uses it for swiglu and for gemv with cols > 8192 (mmad_twin).
 QMTD_K(1, 4, 4, "_t4")
 
+// ---- qm_gemvs (2026-11-29, K = 1 "streaming" twin; GemvImpl::MmaD for gemv with cols > 8192 = ffn.down): same
+// per-group terms T and the same slice sums as qm_gemvt k1 s8, other work split. A simdgroup owns RSG = RP * 32 / LPR
+// rows for the whole row length; lane (rs = lane / LPR, li = lane % LPR) computes the terms of groups li, li + LPR,
+// ... for its RP rows (one x load per group, shared by the RP rows; adjacent lanes read adjacent groups) into
+// threadgroup memory; then lane (row, slice k) adds the slice's terms in group order from 0 (acc = acc + T) and the
+// 8 lanes of a row add the slice sums left to right (k = 0..7), as qmt_rows. No threadgroup barrier: each simdgroup
+// only reads its own terms. BIT-IDENTICAL to qm_gemvt_k1_s8 (decode_bench --check, examples/qmv_lab).
+// ffn.down 5120 x 17408 (M4 Pro, random weights): 214 us vs 221 us for qm_gemvtd_k1_t4 (mlx quantized_matmul 213 us).
+// qms_terms: qmt_terms<NR, 1> with the x sum of the group folded in: the same uint4 words of x in the same order
+// (p[c] += lo, p[c] += hi per word component c, words s ascending), xs = (p0 + p1) + (p2 + p3).
+template <uint NR>
+static inline void qms_terms(thread device const uint* const (&wr)[NR], thread device const ushort* const (&sr)[NR],
+                             thread device const ushort* const (&br)[NR], device const ushort* xg, uint g,
+                             thread float (&tv)[NR]) {
+    float P[NR];
+    QM_UNROLL for (uint n = 0; n < NR; n++) P[n] = 0.0f;
+    float p[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    QM_UNROLL for (uint h = 0; h < 2; h++) {
+        uint4 wv[NR];
+        QM_UNROLL for (uint n = 0; n < NR; n++) wv[n] = ((device const uint4*)(wr[n] + 8 * g))[h];
+        QM_UNROLL for (uint j = 0; j < 4; j++) {
+            uint4 xq = ((device const uint4*)(xg + 32 * h + 8 * j))[0];
+            uint xu[4] = {xq.x, xq.y, xq.z, xq.w};
+            QM_UNROLL for (uint c = 0; c < 4; c++) { p[c] += as_type<float>(xu[c] << 16); p[c] += as_type<float>(xu[c] & 0xffff0000u); }
+            QM_UNROLL for (uint k = 0; k < 8; k++) {
+                float a = as_type<float>((k & 1) ? (xu[k / 2] & 0xffff0000u) : (xu[k / 2] << 16)) * as_type<float>((127u - 4 * k) << 23);
+                QM_UNROLL for (uint n = 0; n < NR; n++) P[n] = fma(a, float(wv[n][j] & (0xfu << (4 * k))), P[n]);
+            }
+        }
+    }
+    const float xs = (p[0] + p[1]) + (p[2] + p[3]);
+    QM_UNROLL for (uint n = 0; n < NR; n++) {
+        float sc = bf(sr[n][g]), bi = bf(br[n][g]);
+        tv[n] = fma(sc, P[n], xs * bi);
+    }
+}
+// Names: qm_gemvs_k1_s8_m{0,2,3} (RP 2, LPR 32, NSG 2 simdgroups: 4 rows per group); buffers as qm_gemvt, T dynamic
+// [[threadgroup(0)]] NSG * RSG * G floats (host: mmad_stream_tmem). Groups ceil(R / (NSG RSG)) x 32 NSG threads.
+template <uint RP, uint LPR, uint NSG, uint MODE>
+kernel void qm_gemvs(device const uint* W [[buffer(0)]], device const ushort* S [[buffer(1)]],
+                     device const ushort* B [[buffer(2)]], device const ushort* x [[buffer(3)]],
+                     device ushort* out [[buffer(4)]], constant uint& R [[buffer(5)]], constant uint& C [[buffer(6)]],
+                     device ushort* res [[buffer(7)]], device float* outf [[buffer(8)]],
+                     threadgroup float* T [[threadgroup(0)]],
+                     uint tg [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
+                     uint lane [[thread_index_in_simdgroup]]) {
+    constexpr uint RSG = RP * (32 / LPR), SK = 8;
+    const uint G = C / 64, C8 = C / 8;
+    const uint rs = lane / LPR, li = lane % LPR;
+    const uint row0 = (tg * NSG + sg) * RSG;
+    threadgroup float* Ts = T + sg * RSG * G;
+    device const uint* wr[RP];
+    device const ushort* sr[RP];
+    device const ushort* br[RP];
+    QM_UNROLL for (uint n = 0; n < RP; n++) {
+        uint row = min(row0 + rs * RP + n, R - 1);
+        wr[n] = W + row * C8; sr[n] = S + row * G; br[n] = B + row * G;
+    }
+    for (uint g = li; g < G; g += LPR) {
+        float tv[RP];
+        qms_terms<RP>(wr, sr, br, x + 64 * g, g, tv);
+        QM_UNROLL for (uint n = 0; n < RP; n++) Ts[(rs * RP + n) * G + g] = tv[n];
+    }
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    QM_UNROLL for (uint p0 = 0; p0 < RSG * SK; p0 += 32) {
+        const uint p = p0 + lane, rr = p / SK, k = p % SK;
+        const bool ok = p < RSG * SK;
+        float acc = 0.0f;
+        if (ok) {
+            const uint ga = k * G / SK, gb = (k + 1) * G / SK;
+            for (uint g = ga; g < gb; g++) acc = acc + Ts[rr * G + g];
+        }
+        const uint l0 = lane & ~7u;  // the 8 slice lanes of row rr
+        float v = simd_shuffle(acc, l0);
+        QM_UNROLL for (uint k2 = 1; k2 < SK; k2++) v += simd_shuffle(acc, l0 + k2);
+        const uint row = row0 + rr;
+        if (ok && k == 0 && row < R) {
+            if (MODE == 0) out[row] = to_bf(v);
+            else if (MODE == 2) res[row] = to_bf(bf(res[row]) + qm_rbf(v));
+            else outf[row] = v;
+        }
+    }
+}
+#define QMS_GEMV_T(M_) template [[host_name("qm_gemvs_k1_s8_m" #M_)]] kernel void qm_gemvs<2, 32, 2, M_>( \
+    device const uint*, device const ushort*, device const ushort*, device const ushort*, device ushort*, \
+    constant uint&, constant uint&, device ushort*, device float*, threadgroup float*, uint, uint, uint);
+QMS_GEMV_T(0) QMS_GEMV_T(2) QMS_GEMV_T(3)
+
 // ---- READ MASK (streamdense-model readmask.rs): masked variants of the engine's kernels (qm_gemv n2 s8,
 // qm_swiglu n1 s8, the twins k1..4 s8), same buffers as their plain kernel plus:
 //   rb [10] (swiglu [11]): row tiles, 1 bit per 8 weight rows (bit t of word t / 32 = rows 8t .. 8t + 7);
