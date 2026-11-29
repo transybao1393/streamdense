@@ -20,6 +20,7 @@
 //! line counts the compared decode positions by attention path of their kv length N (N < SDPA_TWO_PASS_MIN single
 //! pass, up to SDPA_VEC_MAX_N MLX two-pass mirror, above it split-K `attn_split_rows` + `attn_reduce_gate`).
 //! KV format: SD_EXACT_KV=q8 opens the engine with 8-bit KV (fast prefill via attn_flash_q8 as bf16; every decode attention row split-K).
+//! SD_EXACT_ACTIVITY=0: open the engine(s) with `activity: false, activity_batch: false` (no per-FFN-neuron usage sums); unset = on.
 //! SD_EXACT_SAVE_IDS=DIR: write each prompt's plain greedy token ids (exact and bench mode) to DIR/<prompt>_<kv>_plain.ids (one per line, kv = bf16 / q8).
 //! Quality runs: SD_EXACT_TOKENS_OUT=FILE appends per plain position `prompt pos token argmax top1-top2-margin` (tab
 //! separated); SD_EXACT_PLAIN_ONLY=1 runs only the plain greedy part (no MTP depths), e.g. to compare bf16 vs q8 KV;
@@ -155,9 +156,11 @@ fn mtp_exact_27b_per_position() {
     };
     let cap = cap_gb.map_or(QwenOptions::default().cap, |g| (g * 1e9) as u64);
     let prefill_exact = std::env::var("SD_EXACT_PREFILL_EXACT").is_ok_and(|s| s == "1");
+    // SD_EXACT_ACTIVITY=0: activity recorder off (activity + activity_batch false); unset = on (gateway default)
+    let activity = std::env::var("SD_EXACT_ACTIVITY").map_or(true, |s| s != "0");
     // the DFlash2 engine: the gateway's --dflash2 options (MTP off, no draft vocab / table), same cap / kv / max_ctx
     let df2_opt = df2_dir.as_ref().map(|p| QwenOptions {
-        cap, prefill_exact, max_ctx, kv, mtp: false, spec_depth: 1, activity: true, activity_batch: true, read_mask: true,
+        cap, prefill_exact, max_ctx, kv, mtp: false, spec_depth: 1, activity, activity_batch: activity, read_mask: true,
         dflash2: Some(p.clone()), ..Default::default()
     });
     if df2_only {
@@ -168,7 +171,7 @@ fn mtp_exact_27b_per_position() {
     }
     let vk = format!("{}/draft_vocab.keep", d);
     let opt = QwenOptions {
-        cap, prefill_exact, max_ctx, kv, mtp: true, spec_depth: 7, spec_auto: true, activity: true, activity_batch: true, read_mask: true,
+        cap, prefill_exact, max_ctx, kv, mtp: true, spec_depth: 7, spec_auto: true, activity, activity_batch: activity, read_mask: true,
         draft_vocab: std::path::Path::new(&vk).exists().then(|| vk.clone().into()),
         draft_table: Some(sdir.join("draft_table")),
         ctx_draft: ctx_d,

@@ -333,7 +333,7 @@ mod tests {
         std::fs::write(d.join("config.json"), cfg.to_string()).unwrap();
         let mut c = config::Config::default();
         c.forheader.t1 = d.join("no_such.sdt1").display().to_string();
-        (d, config::Loaded { cfg: c, source: None })
+        (d, config::Loaded { cfg: c, source: None, profile: None })
     }
     fn state(r: &Report, name: &str) -> String { r.optimizations.iter().find(|o| o.name == name).unwrap().state.label() }
 

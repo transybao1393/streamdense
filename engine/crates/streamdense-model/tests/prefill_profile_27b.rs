@@ -107,7 +107,7 @@ fn prefill_profile_27b() {
     let mut prev = (0usize, g0);
     println!("  | up to token | cumulative tok/s | window | window tok/s | window ms/chunk-row |");
     for &m in marks.iter().chain(std::iter::once(&n)) {
-        if m > n || (m == n && marks.contains(&n)) { if m != n { continue; } }
+        if m > n { continue; }
         let (Some(te), r) = (end_at(m), rows_at(m)) else { continue };
         if r <= prev.0 { continue; }
         let wr = r - prev.0;

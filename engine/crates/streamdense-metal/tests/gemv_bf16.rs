@@ -140,7 +140,8 @@ fn bf16_gemv_wide_k_kinv_and_time() {
             println!("  R {:5} C {:5}: K={:2} rows == K=1 rows {}", r, c, k, eq);
             ok &= eq;
         }
-        for k in [4usize] {
+        {
+            let k = 4usize;
             ar.fill(out, 16 * r * 2, 0xff);
             let cb = g.command_buffer();
             let e = Enc::new(&g, &cb, &ar.buf);

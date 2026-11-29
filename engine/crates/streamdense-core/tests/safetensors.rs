@@ -76,10 +76,13 @@ fn real_headers_counts() {
         return;
     }
     let idx = SafeIndex::open_mlx_dir(REAL).unwrap();
+    // the vision tower (333 tensors, optiq/optiq_vision.safetensors) is skipped when that file is not downloaded
+    // and indexed when it is; the engine never reads it, so the counts below are the text model either way
+    let vision = idx.names().filter(|n| n.starts_with("vision_tower.")).count();
     let mtp = idx.names().filter(|n| n.starts_with("mtp.")).count();
-    let main = idx.len() - mtp;
-    let skipped: usize = idx.skipped.iter().map(|s| s.1).sum();
-    let non_embed: u64 = idx.iter().filter(|(n, _)| !n.contains("embed_tokens")).map(|(_, t)| t.nbytes as u64).sum();
+    let main = idx.len() - mtp - vision;
+    let skipped: usize = idx.skipped.iter().map(|s| s.1).sum::<usize>() + vision;
+    let non_embed: u64 = idx.iter().filter(|(n, _)| !n.contains("embed_tokens") && !n.starts_with("vision_tower.")).map(|(_, t)| t.nbytes as u64).sum();
     let all: u64 = idx.iter().map(|(_, t)| t.nbytes as u64).sum();
     println!("  real: {} shard tensors + {} MTP, {} files, skipped {:?} ({} entries); bytes all {} / without embed {}",
              main, mtp, idx.files().len(), idx.skipped, skipped, all, non_embed);
